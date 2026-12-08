@@ -1,17 +1,80 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
 <title id="title">Crewbot</title>
-<desc id="desc">Your team. Their own computers. Three of the project's geometric bot characters on a warm white background.</desc>
-<rect width="1280" height="360" rx="24" fill="#F8F7F4"/>
-<g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
-<rect x="56" y="53" width="8" height="8" rx="4" fill="#14C16F"/>
-<text x="77" y="64" font-size="14" font-weight="600" letter-spacing="2" fill="#686661">OPEN SOURCE · SELF-HOSTED</text>
-<text x="54" y="145" font-size="65" font-weight="700" letter-spacing="-3" fill="#1C1C1C">Crewbot</text>
-<text x="57" y="199" font-size="27" fill="#55534F">Your team. Their own computers.</text>
-<text x="57" y="285" font-size="15" fill="#77746F">BUILT ON</text>
-<text x="150" y="285" font-size="16" font-weight="600" fill="#363430">xAI API  /  Orgo  /  Composio</text>
+<desc id="desc">Crewbot: AI teammates with their own computers. A crew of three bot characters in front of a computer window showing a chat.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="360" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#121316"/>
+    <stop offset="1" stop-color="#1A1B20"/>
+  </linearGradient>
+  <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#F93498"/>
+    <stop offset="0.5" stop-color="#FD690F"/>
+    <stop offset="1" stop-color="#F59312"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#F93498" stop-opacity="0.22"/>
+    <stop offset="1" stop-color="#F93498" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1" fill="#FFFFFF" fill-opacity="0.05"/>
+  </pattern>
+  <clipPath id="card"><rect width="1280" height="360" rx="24"/></clipPath>
+</defs>
+<g clip-path="url(#card)">
+  <rect width="1280" height="360" fill="url(#bg)"/>
+  <rect width="1280" height="360" fill="url(#dots)"/>
+  <circle cx="960" cy="190" r="300" fill="url(#glow)"/>
+  <rect y="352" width="1280" height="8" fill="url(#brand)"/>
 </g>
-<path d="M728 64V296" stroke="#E4E1DB"/>
-<svg x="770" y="118" width="136" height="136" viewBox="8 8 84 84"><path d="M10 50a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z" fill="#1E86FC"/><ellipse cx="40" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="46.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="46.5" r="1.4" fill="#FFFFFF"/></svg>
-<svg x="918" y="78" width="156" height="156" viewBox="8 8 84 84"><path d="M10 61a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM26 46a26 26 0 1 0 52 0a26 26 0 1 0 -52 0ZM54 59a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM30 66a20 20 0 1 0 40 0a20 20 0 1 0 -40 0Z" fill="#FD690F"/><ellipse cx="40" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="56.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="56.5" r="1.4" fill="#FFFFFF"/></svg>
-<svg x="1086" y="128" width="132" height="132" viewBox="8 8 84 84"><path d="M29 33a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM44.59 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM13.41 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM32 51a18 18 0 1 0 36 0a18 18 0 1 0 -36 0Z" fill="#14C16F"/><ellipse cx="40" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="52.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="52.5" r="1.4" fill="#FFFFFF"/></svg>
+
+<g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <!-- Logo mark -->
+  <circle cx="92" cy="104" r="36" fill="url(#brand)"/>
+  <ellipse cx="83" cy="100" rx="6.5" ry="8.5" fill="#FFFFFF"/>
+  <ellipse cx="101" cy="100" rx="6.5" ry="8.5" fill="#FFFFFF"/>
+  <circle cx="84.2" cy="102" r="3.6" fill="#1C1C1C"/>
+  <circle cx="102.2" cy="102" r="3.6" fill="#1C1C1C"/>
+  <path d="M84 116q8 6 16 0" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" fill="none"/>
+
+  <text x="146" y="126" font-size="64" font-weight="800" letter-spacing="-2.5" fill="#FFFFFF">Crewbot</text>
+  <text x="58" y="196" font-size="28" font-weight="500" fill="#E9E8E6">AI teammates with their own computers.</text>
+  <text x="58" y="232" font-size="18" fill="#9B9A97">Give each Bot a role, hand it a task, and watch it work.</text>
+
+  <!-- Pills -->
+  <g font-size="14" font-weight="600">
+    <rect x="58" y="270" width="132" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.07" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <circle cx="78" cy="287" r="4" fill="#14C16F"/>
+    <text x="90" y="292" fill="#E9E8E6">Open source</text>
+    <rect x="202" y="270" width="124" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.07" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <circle cx="222" cy="287" r="4" fill="#1E86FC"/>
+    <text x="234" y="292" fill="#E9E8E6">Self-hosted</text>
+    <rect x="338" y="270" width="178" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.07" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <circle cx="358" cy="287" r="4" fill="#F93498"/>
+    <text x="370" y="292" fill="#E9E8E6">Bring your own keys</text>
+  </g>
+
+  <!-- Computer window -->
+  <rect x="740" y="40" width="470" height="232" rx="16" fill="#1E1F24" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <path d="M740 56a16 16 0 0 1 16 -16h438a16 16 0 0 1 16 16v14h-470Z" fill="#26272D"/>
+  <circle cx="762" cy="55" r="5" fill="#FB2B3E"/>
+  <circle cx="780" cy="55" r="5" fill="#F59312"/>
+  <circle cx="798" cy="55" r="5" fill="#14C16F"/>
+  <text x="975" y="60" font-size="12" font-weight="600" fill="#8E8D8A" text-anchor="middle">crew computer</text>
+
+  <!-- Chat -->
+  <rect x="764" y="88" width="268" height="40" rx="20" fill="#2E2F36"/>
+  <text x="784" y="113" font-size="14" fill="#E9E8E6">Report saved to your Library.</text>
+  <rect x="1044" y="96" width="24" height="24" rx="12" fill="#2E2F36" stroke="#1E1F24" stroke-width="2"/>
+  <path d="M1050 108l4 4l8 -8" stroke="#14C16F" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <rect x="1060" y="142" width="126" height="40" rx="20" fill="#1E86FC"/>
+  <text x="1080" y="167" font-size="14" font-weight="500" fill="#FFFFFF">Nice, thanks!</text>
+  <rect x="764" y="148" width="196" height="28" rx="14" fill="#14C16F" fill-opacity="0.14"/>
+  <circle cx="780" cy="162" r="4" fill="#14C16F"/>
+  <text x="792" y="167" font-size="13" font-weight="600" fill="#5BD99A">Working on the computer…</text>
+</g>
+
+<!-- The crew -->
+<svg x="752" y="214" width="124" height="124" viewBox="8 8 84 84"><path d="M10 50a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z" fill="#1E86FC"/><ellipse cx="40" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="46.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="46.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="888" y="196" width="148" height="148" viewBox="8 8 84 84"><path d="M10 61a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM26 46a26 26 0 1 0 52 0a26 26 0 1 0 -52 0ZM54 59a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM30 66a20 20 0 1 0 40 0a20 20 0 1 0 -40 0Z" fill="#FD690F"/><ellipse cx="40" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="56.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="56.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="1050" y="216" width="124" height="124" viewBox="8 8 84 84"><path d="M29 33a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM44.59 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM13.41 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM32 51a18 18 0 1 0 36 0a18 18 0 1 0 -36 0Z" fill="#14C16F"/><ellipse cx="40" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="52.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="52.5" r="1.4" fill="#FFFFFF"/></svg>
 </svg>

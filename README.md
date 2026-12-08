@@ -1,10 +1,12 @@
 <p align="center">
-  <img src="assets/readme-banner.svg" alt="Crewbot: Your team. Their own computers." width="100%">
+  <img src="assets/readme-banner.svg" alt="Crewbot: AI teammates with their own computers." width="100%">
 </p>
 
+<h3 align="center">Your AI crew, at work on a real computer.</h3>
+
 <p align="center">
-  An open-source take on always-on AI teammates, with computer use, connected apps, memory, and voice.<br>
-  Built on xAI's public Grok API, Orgo cloud computers, and Composio.
+  Crewbot is a self-hosted home for AI teammates: give each Bot a role, hand it a task,<br>
+  and watch it browse, use apps, and get the job done while you chat.
 </p>
 
 <p align="center">
@@ -13,7 +15,14 @@
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="#development">Development</a> ·
   <a href="SECURITY.md">Security</a> ·
-  <a href="https://github.com/nickvasilescu/orgo-teammates/issues">Issues</a>
+  <a href="https://github.com/psycho2716/crew-bot/issues">Issues</a>
+</p>
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1C1C1C">
+  <img alt="Node 22.22+" src="https://img.shields.io/badge/node-22.22%2B-14C16F">
+  <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-1E86FC">
+  <img alt="Bring your own keys" src="https://img.shields.io/badge/keys-bring%20your%20own-F93498">
 </p>
 
 > Independent, unofficial open-source project. Not affiliated with or endorsed by xAI or any other company named here. See the [disclaimer](#disclaimer).
@@ -27,14 +36,18 @@ Crewbot is a self-hosted runtime for these AI teammates that you can run and mod
 ## What you can do
 
 - **Give every Bot a role.** Set its instructions, appearance, thinking effort, skills, and memories. Make one your primary point of contact.
-- **Put it to work on a computer.** Bots browse websites, run shell commands, and use a full Linux desktop through Orgo. Watch live, take control, and find saved work in the Library.
+- **Pick any model.** Use Grok or any OpenAI-compatible provider (OpenRouter, NVIDIA, OpenAI, Groq, Ollama, …). **Auto** picks a model for you and can stick to free ones.
+- **Put it to work on a computer.** Bots browse websites, run shell commands, and use a full Linux desktop, either on Orgo or in a local Docker container. Watch live, take control, and find saved work in the Library.
 - **Connect your apps.** Google sign-in and app connections run through Composio. Read actions run automatically; Composio write actions pause for approval, with an option to remember your choice.
-- **Build a team.** Bots delegate work, start subagents, and join group chats with @mentions.
+- **Build a team.** Bots delegate work, start subagents, create new Bots, and join group chats with @mentions. Import a whole crew from a JSON file; logins and keys you already saved are reused.
+- **Chat naturally.** Reply to specific messages and react with emoji. Bots react back to yours.
+- **Keep private things private.** Passwords, API keys, card numbers, and personal details such as grades, age, or date of birth are detected in your messages and stored in a local vault. The model only sees a placeholder, and Bots fill in the real value only when they type it into a site or pass it to a connected app.
 - **Keep work moving.** Schedule routines, react to app events, and have your primary Bot send check-ins at times you choose.
 - **Keep context.** Bots retain durable memories, recall earlier facts, and compact long conversations.
 - **Talk it through.** Realtime voice calls hand tasks to the same Bot runtime. Voice selection, speed, previews, and push-to-talk dictation are included.
+- **Use it anywhere.** The web app adapts to desktop, tablet, and phone screens.
 
-Each user's Bots share one Orgo VM, with up to four separate Bot desktops active at once. Idle computers can sleep and wake when needed.
+All of a user's Bots share the chief Bot's computer and take turns on its screen, so a crew never crowds your account with extra machines. Idle computers can sleep and wake when needed.
 
 ## Quick start
 
@@ -43,8 +56,8 @@ Each user's Bots share one Orgo VM, with up to four separate Bot desktops active
 Install **Node.js 22.22 or newer**, then:
 
 ```bash
-git clone https://github.com/nickvasilescu/orgo-teammates.git
-cd orgo-teammates
+git clone https://github.com/psycho2716/crew-bot.git
+cd crew-bot
 npm ci
 cp .env.example .env
 ```
@@ -153,7 +166,7 @@ The separate `tests/voice-call.mjs` script is a development harness for two-way 
 
 ### Contributing
 
-Bug reports, improvements, and pull requests are welcome. For a bug, include the steps to reproduce, expected behavior, Node version, and relevant logs with secrets removed. For larger changes, open an [issue](https://github.com/nickvasilescu/orgo-teammates/issues) first to discuss the approach.
+Bug reports, improvements, and pull requests are welcome. For a bug, include the steps to reproduce, expected behavior, Node version, and relevant logs with secrets removed. For larger changes, open an [issue](https://github.com/psycho2716/crew-bot/issues) first to discuss the approach.
 
 Please report security problems privately as described in [SECURITY.md](SECURITY.md), not in issues or video comments.
 
@@ -167,21 +180,9 @@ Planned work includes a faster executor inside each VM, file-based skills and ta
 
 Configuration options for idle suspension, memory consolidation, and history compaction are described in the [architecture guide](docs/ARCHITECTURE.md#configuration). Start with [`.env.example`](.env.example) for connection settings.
 
-## Upgrading from grokbot-clone
+## Configuration names
 
-This project was previously published as `grokbot-clone`. GitHub redirects the old repository URL, but you can point your clone at the new one:
-
-```bash
-git remote set-url origin https://github.com/nickvasilescu/orgo-teammates.git
-```
-
-Existing installs keep working without changes:
-
-- **Environment variables.** `GROKBOT_*` variables (for example `GROKBOT_IDLE_SUSPEND_MIN` or `GROKBOT_API`) are still read when the matching `TEAMMATES_*` variable is unset. Rename them when convenient.
-- **Database.** If `data/grokbot.db` exists and `data/teammates.db` does not, the server keeps using `data/grokbot.db`. To switch, stop the server and rename `data/grokbot.db` (plus any `-wal` and `-shm` files next to it) to `data/teammates.db`. `DB_PATH` still overrides both.
-- **Sign-in.** Existing sessions stay valid; the old session cookie is still accepted.
-- **Computers.** On computers created before the rename, `/root/teammates` is linked to the existing `/root/grokbot` directory, so Library files and browser profiles carry over.
-- **Exposure defaults.** The server now listens on `127.0.0.1` unless `HOST` is set, ignores `DEV_LOGIN` on non-local servers, and refuses new sign-ups on a public `SERVER_URL` until `ALLOWED_EMAILS` is set. Existing accounts can still sign in.
+Advanced settings keep the `TEAMMATES_` prefix (for example `TEAMMATES_IDLE_SUSPEND_MIN`), and the database lives at `data/teammates.db`. Older `GROKBOT_*` variables and an existing `data/grokbot.db` are still picked up, so earlier installs keep working without changes. `DB_PATH` overrides the database location.
 
 ## License and credits
 
