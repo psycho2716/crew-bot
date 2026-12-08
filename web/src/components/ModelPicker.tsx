@@ -1,16 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Bot } from '@shared/types';
 import { configApi, type AutoModels } from '../lib/configApi';
+import { loadModelCatalog, subscribeModelCatalog, type ModelCatalog } from '../lib/modelCatalog';
 import { useConfigUI } from '../configStore';
 import { FreeTag } from './config/ModelCombo';
-
-interface Catalog { provider: string | null; defaultModel: string | null; models: string[]; free?: Record<string, string>; error?: string }
-
-let cache: Promise<Catalog> | null = null;
-const loadCatalog = (refresh = false) => {
-  if (!cache || refresh) cache = configApi.currentModels(refresh).catch((e) => { cache = null; return { provider: null, defaultModel: null, models: [], error: (e as Error).message }; });
-  return cache;
-};
 
 /** Short label for a model id: "anthropic/claude-sonnet-5.5" -> "claude-sonnet-5.5". */
 const short = (m: string) => m.split('/').pop() || m;
@@ -20,7 +13,7 @@ const TIER_LABEL = { fast: 'Fast', standard: 'Standard', powerful: 'Powerful' } 
 /** Chip in the composer that sets which model this Bot thinks with. */
 export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string) => void }) {
   const [open, setOpen] = useState(false);
-  const [cat, setCat] = useState<Catalog | null>(null);
+  const [cat, setCat] = useState<ModelCatalog | null>(null);
   const [q, setQ] = useState('');
   const [saving, setSaving] = useState(false);
   const [auto, setAuto] = useState<AutoModels | null>(null);
@@ -28,10 +21,15 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
   const ref = useRef<HTMLSpanElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { void loadCatalog().then(setCat); }, []);
+  useEffect(() => {
+    const off = subscribeModelCatalog(setCat);
+    void loadModelCatalog().then(setCat);
+    return off;
+  }, []);
   useEffect(() => {
     if (!open) return;
     setQ('');
+    void loadModelCatalog(true);
     configApi.autoModels(bot.id).then(setAuto).catch(() => setAuto(null));
     requestAnimationFrame(() => input.current?.focus());
     const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
@@ -140,7 +138,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
           <div className="model-pop__foot">
             <span>{cat?.provider ? `On ${cat.provider}` : 'No AI provider set up'}</span>
             <button type="button" className="link-btn" onClick={() => { setOpen(false); useConfigUI.getState().openAppSettings('ai'); }}>{isAuto ? 'Auto settings' : 'Change provider'}</button>
-            <button type="button" className="link-btn" onClick={() => void loadCatalog(true).then(setCat)}>Refresh</button>
+            <button type="button" className="link-btn" onClick={() => void loadModelCatalog(true, true)}>Refresh</button>
           </div>
         </div>
       )}

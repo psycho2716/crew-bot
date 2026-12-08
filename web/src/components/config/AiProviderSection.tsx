@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { configApi, type AutoModels, type ProviderDraft, type ProviderPreset, type ProviderState } from '../../lib/configApi';
 import { ConfirmButton, Field, Segmented, Switch } from './ui';
 import { ModelCombo } from './ModelCombo';
+import { loadModelCatalog, reloadModelCatalog, subscribeModelCatalog } from '../../lib/modelCatalog';
 
 type TestResult = { ok: boolean; text: string } | null;
 
@@ -98,6 +99,7 @@ export function AiProviderSection() {
     setBusy('save'); setNote(null);
     try {
       await configApi.saveAiProvider(draft());
+      void reloadModelCatalog();
       fill(await configApi.aiProvider());
       setNote({ ok: true, text: 'Saved. Your Bots use this from their next message.' });
     } catch (e) {
@@ -107,6 +109,7 @@ export function AiProviderSection() {
 
   const reset = async () => {
     await configApi.resetAiProvider();
+    void reloadModelCatalog();
     fill(await configApi.aiProvider());
     setNote({ ok: true, text: state?.serverDefault ? `Back to the default: ${state.serverDefault.name}.` : 'Provider removed.' });
   };
@@ -231,7 +234,12 @@ function AutoModelSection() {
     setAuto(a); setFast(a.chosen.fast); setStandard(a.chosen.standard); setPowerful(a.chosen.powerful);
     setFreeOnly(a.chosen.freeOnly); setFreeList(a.free.models); setListEdited(false);
   }).catch(() => setAuto(null));
-  useEffect(() => { void load(); configApi.currentModels().then((r) => setModels(r.models)).catch(() => {}); }, []);
+  useEffect(() => {
+    void load();
+    const off = subscribeModelCatalog((c) => setModels(c.models));
+    void loadModelCatalog().then((c) => setModels(c.models));
+    return off;
+  }, []);
   // Labels follow the list being edited, so a model shows "(free)" as soon as it is added.
   const freeMap = useMemo(() => Object.fromEntries(freeList.map((m) => [m, auto?.free.detected[m] ?? 'you marked it free'])), [freeList, auto]);
   if (!auto) return null;
