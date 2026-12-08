@@ -101,6 +101,19 @@ export function attachmentParts(botId: string, refs: AttachmentRef[]): any[] {
   return parts;
 }
 
+/** Store a file that arrived some other way (e.g. a Telegram photo), already claimed for a message. */
+export function saveSentAttachment(userId: string, botId: string, file: { name: string; mime: string; data: Buffer }): AttachmentRef {
+  if (file.data.length > MAX_FILE_BYTES) throw new Error(`${file.name} is over ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+  const id = newId('att');
+  const name = safeName(file.name);
+  const mime = (file.mime || 'application/octet-stream').slice(0, 100);
+  const p = pathOf({ id, bot_id: botId });
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, file.data);
+  db.prepare('INSERT INTO attachments(id,user_id,bot_id,name,mime,size,sent,created_at) VALUES (?,?,?,?,?,?,1,?)').run(id, userId, botId, name, mime, file.data.length, now());
+  return { id, name, mime, size: file.data.length };
+}
+
 export function deleteBotAttachments(botId: string) {
   try { rmSync(join(ROOT, botId), { recursive: true, force: true }); } catch { /* ignore */ }
 }

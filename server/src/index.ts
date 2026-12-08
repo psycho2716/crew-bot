@@ -12,6 +12,7 @@ import { attachVncRelay } from './vnc.js';
 import { initRoutines } from './routines.js';
 import { initTriggers } from './triggers.js';
 import { initProactive } from './proactive.js';
+import { initTelegram } from './telegram.js';
 import { initSubagents } from './agent/subagents.js';
 import { initRooms } from './agent/rooms.js';
 import { checkinsApi } from './routes-proactive.js';
@@ -66,6 +67,8 @@ if (appEnv('NO_SCHEDULER') !== '1') {
   initRoutines(enqueue);
   void initTriggers(enqueue);
 initProactive(enqueue);
+  // Telegram polling too: two servers reading one bot's updates conflict (Telegram allows one reader).
+  initTelegram();
 } else console.log('[teammates] scheduler disabled (TEAMMATES_NO_SCHEDULER=1)');
 startIdleWatcher();
 startMemoryConsolidation();

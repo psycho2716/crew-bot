@@ -6,20 +6,20 @@ import { env } from './env.js';
 import { newId } from './lib/ids.js';
 import { hub } from './lib/hub.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, type AuthVars } from './lib/auth.js';
-import { allLive, appendRow, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
+import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
 import { isEmoji, toggleUserReaction } from './reactions.js';
-import { protectMessage } from './privacy.js';
-import { enqueue, interrupt, resolveApproval, withQuote } from './agent/loop.js';
+import { deliverUserMessage, answerQuestionCard } from './messages.js';
+import { enqueue, interrupt, resolveApproval } from './agent/loop.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
 import { orgo } from './orgo.js';
 import { claimAttachments, deleteBotAttachments } from './attachments.js';
 import { accountsForBot, botAccountChoices, catalog, connectedToolkits, deleteConnection, disconnect, disconnectAccount, googleProfile, listAccounts, ownAccount, setAccountLabel, setBotAccount, setDefaultAccount, startConnect, startGoogleLogin, toolkitInfo } from './composio.js';
 import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
 import { deleteEventTrigger } from './triggers.js';
-import { dispatchRoomMessage } from './agent/rooms.js';
 import { voiceApi } from './voice.js';
 import { geminiApi, geminiReady } from './gemini.js';
-import type { MessageBody, ReplyRef, Toolkit } from './types.js';
+import { telegramApi } from './telegram.js';
+import type { Toolkit } from './types.js';
 import { updateProfile, type ProfilePatch } from './profile.js';
 import { createBot } from './bots.js';
 
@@ -221,20 +221,6 @@ api.get('/bots/:id/rows', (c) => {
   return c.json({ generation: b.generation, rows: listRows(b.id, { beforeSeq, limit: Number(c.req.query('limit') ?? 200) }) });
 });
 
-/** A short copy of message `seq` in this chat, for a reply. null if it isn't a message here. */
-function replyRefFor(b: any, seq: unknown): ReplyRef | undefined {
-  const n = Number(seq);
-  if (!Number.isInteger(n) || n <= 0) return undefined;
-  const row = getRow(b.id, n);
-  const body = row?.body as MessageBody | undefined;
-  if (row?.kind !== 'message' || body?.type !== 'message') return undefined;
-  const files = body.attachments?.length ? `[${body.attachments.map((a) => a.name).join(', ')}]` : '';
-  const full = (body.text || files).trim();
-  if (!full) return undefined;
-  const name = body.from?.name ?? (body.role === 'assistant' ? b.name : 'You');
-  return { seq: n, role: body.role, name, text: full.length > 600 ? `${full.slice(0, 600).trimEnd()}…` : full };
-}
-
 /** Turn your emoji reaction on a message on or off. */
 api.post('/bots/:id/messages/:seq/reactions', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
@@ -254,15 +240,7 @@ api.post('/bots/:id/messages', async (c) => {
   const typed = String(rawText ?? '').trim();
   const attachments = claimAttachments(c.get('user').id, b.id, ids);
   if (!typed && !attachments.length) return c.json({ error: 'empty' }, 400);
-  // Passwords, keys, card numbers etc. go to the vault; the chat (and so the AI) only keeps their names.
-  const { text, hidden } = showPrivate ? { text: typed, hidden: [] } : protectMessage(c.get('user').id, b.kind === 'room' ? null : b.id, typed);
-  const replyTo = replyRefFor(b, replySeq);
-  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}) });
-  // Group chats dispatch to their member Bots instead of running their own loop.
-  if (b.kind === 'room') dispatchRoomMessage(b.id, withQuote(text, replyTo) + (attachments.length ? `
-[Attached: ${attachments.map((a) => a.name).join(', ')}]` : ''), enqueue);
-  // Any pending question card is answered by a free-text message.
-  else enqueue(b.id, { type: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) });
+  const { row } = deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web' });
   return c.json({ row });
 });
 
@@ -291,13 +269,8 @@ api.post('/approvals/:id', async (c) => {
 api.post('/bots/:id/cards/:seq/answer', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const row = getRow(b.id, Number(c.req.param('seq')));
   const { answer: typed } = await c.req.json<{ answer: string }>();
-  if (!row || row.body.type !== 'card' || row.body.card !== 'question') return c.json({ error: 'not a question' }, 400);
-  const { text: answer, hidden } = protectMessage(c.get('user').id, b.id, String(typed ?? ''));
-  updateRow(b.id, row.seq, { ...row.body, status: 'answered', answer });
-  appendRow(b.id, 'message', { type: 'message', role: 'user', text: answer, ...(hidden.length ? { hidden } : {}) });
-  enqueue(b.id, { type: 'user', text: `[Answer to "${row.body.question}"] ${answer}` });
+  if (!answerQuestionCard(c.get('user').id, b, Number(c.req.param('seq')), String(typed ?? ''))) return c.json({ error: 'not a question' }, 400);
   return c.json({ ok: true });
 });
 
@@ -530,3 +503,4 @@ api.delete('/policies/:tool', (c) => {
 
 api.route('/voice', voiceApi);
 api.route('/gemini', geminiApi);
+api.route('/telegram', telegramApi);

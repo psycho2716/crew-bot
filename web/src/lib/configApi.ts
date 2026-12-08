@@ -4,6 +4,8 @@ import type { ImportBot, ImportResult, SetupItem } from '@shared/importer';
 import type { SecretInfo } from '@shared/vault';
 import type { SiteLogin, LoginInput } from '@shared/logins';
 import type { UsageRow } from '@shared/usage';
+import type { TelegramState } from '@shared/telegram';
+export type { TelegramState };
 export type { UsageRow };
 export type { ImportBot, ImportResult, SetupItem, SecretInfo, SiteLogin, LoginInput };
 
@@ -85,6 +87,10 @@ export const configApi = {
   gemini: () => req<GeminiState>('GET', '/gemini'),
   saveGemini: (p: { apiKey?: string; model?: string }) => req<GeminiState>('PUT', '/gemini', p),
   removeGemini: () => req<GeminiState>('DELETE', '/gemini'),
+  telegram: () => req<TelegramState>('GET', '/telegram'),
+  connectTelegram: (token: string) => req<TelegramState>('PUT', '/telegram', { token }),
+  newTelegramLink: () => req<TelegramState>('POST', '/telegram/link'),
+  disconnectTelegram: () => req<TelegramState>('DELETE', '/telegram'),
   computerBackend: () => req<BackendState>('GET', '/computer/backend'),
   setComputerBackend: (backend: 'orgo' | 'docker') => req<{ computer: ComputerState }>('PUT', '/computer/backend', { backend }),
   aiProvider: () => req<ProviderState>('GET', '/ai-provider'),

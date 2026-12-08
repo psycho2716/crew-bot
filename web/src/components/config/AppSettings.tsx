@@ -15,6 +15,7 @@ import { ConfirmButton, Switch } from './ui';
 import { modKeyLabel, useUiPrefs } from '../../lib/uiPrefs';
 import { AiProviderSection } from './AiProviderSection';
 import { VoiceSection } from './VoiceSection';
+import { TelegramSection } from './TelegramSection';
 import { Segmented } from './ui';
 import type { BackendState } from '../../lib/configApi';
 import { ImportSection } from './ImportSection';
@@ -25,6 +26,7 @@ const SECTIONS: { id: AppSection; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'ai', label: 'AI provider' },
   { id: 'voice', label: 'Voice' },
+  { id: 'telegram', label: 'Telegram' },
   { id: 'computer', label: 'Computer' },
   { id: 'permissions', label: 'Permissions' },
   { id: 'apps', label: 'Connected apps' },
@@ -62,6 +64,7 @@ export function AppSettings() {
           {section === 'general' && <GeneralSection />}
           {section === 'ai' && <AiProviderSection />}
           {section === 'voice' && <VoiceSection />}
+          {section === 'telegram' && <TelegramSection />}
           {section === 'computer' && <ComputerSection />}
           {section === 'permissions' && <PermissionsSection />}
           {section === 'apps' && <AppsSection />}

@@ -45,7 +45,7 @@ Crewbot is a self-hosted runtime for these AI teammates that you can run and mod
 - **Keep work moving.** Schedule routines, react to app events, and have your primary Bot send check-ins at times you choose.
 - **Keep context.** Bots retain durable memories, recall earlier facts, and compact long conversations.
 - **Talk it through.** Realtime voice calls hand tasks to the same Bot runtime. Voice selection, speed, previews, and push-to-talk dictation are included.
-- **Use it anywhere.** The web app adapts to desktop, tablet, and phone screens.
+- **Use it anywhere.** The web app adapts to desktop, tablet, and phone screens, and you can chat with your primary Bot from Telegram.
 
 All of a user's Bots share the chief Bot's computer and take turns on its screen, so a crew never crowds your account with extra machines. Idle computers can sleep and wake when needed.
 
@@ -120,6 +120,18 @@ The server listens on `127.0.0.1` by default. Before you expose it to anyone els
 - `DEV_LOGIN` lets anyone sign in as any email, so the server ignores it unless `HOST` and `SERVER_URL` are both localhost.
 - `ALLOWED_EMAILS` (comma-separated emails or `@domain` entries) controls who can create an account. On a non-localhost `SERVER_URL`, new sign-ups are refused until you set it, because every account spends your API credits.
 
+## Chat from Telegram
+
+You can talk to your primary Bot (your chief of staff) from Telegram as well as in the web app:
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token it gives you.
+2. In **Settings → Telegram**, paste the token. The server checks it with Telegram and stores it encrypted. It is never logged, sent to your browser, or shown to the AI.
+3. Click **Open @yourbot in Telegram** and press **Start**. The link holds a one-time code that expires after 30 minutes. Only the Telegram account that opens it is linked; messages from anyone else are ignored.
+
+Your messages go through the same path as web chat messages, including private-detail protection, and show up in the web app. Photos and files arrive as attachments. The Bot's replies, check-ins, and routine results are sent back to Telegram, and approval requests and questions appear as buttons. Replies to messages you type in the web app stay in the web app. Send `/stop` to stop the Bot mid-task, and use **Disconnect** in Settings to delete the token.
+
+The server reads Telegram with long polling, so it works on localhost without a public URL. Each Telegram bot can only be read by one server at a time, so don't use the same token on two servers. Polling is off when `TEAMMATES_NO_SCHEDULER=1`.
+
 ## How it works
 
 | Layer | Implementation |
@@ -140,6 +152,7 @@ For the details, read the [architecture guide](docs/ARCHITECTURE.md), [Orgo inte
 ```bash
 npm run typecheck       # Check the server and frontend
 npm run build           # Build both workspaces
+npm test -w server      # Telegram bridge tests against a mocked Telegram API (no real messages are sent)
 ```
 
 The main source directories are:

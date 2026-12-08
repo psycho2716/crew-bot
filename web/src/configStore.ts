@@ -8,7 +8,7 @@ import { useStore } from './store';
 /** 'halloween' is a dark theme in plum and pumpkin orange (colours adapted from OpenMausBot, Apache-2.0). */
 export type Theme = 'system' | 'light' | 'dark' | 'halloween';
 export type BotSettingsTab = 'general' | 'skills' | 'memories' | 'routines';
-export type AppSection = 'general' | 'ai' | 'voice' | 'computer' | 'permissions' | 'apps' | 'import' | 'logins' | 'usage' | 'account';
+export type AppSection = 'general' | 'ai' | 'voice' | 'telegram' | 'computer' | 'permissions' | 'apps' | 'import' | 'logins' | 'usage' | 'account';
 
 interface ConfigUI {
   botSettings: { botId: string; tab: BotSettingsTab } | null;

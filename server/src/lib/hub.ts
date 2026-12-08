@@ -5,6 +5,13 @@ type Listener = (ev: ServerEvent) => void;
 /** Per-user fan-out of server events to connected SSE clients. */
 class Hub {
   private listeners = new Map<string, Set<Listener>>();
+  /** Server-side observers of every user's events (e.g. the Telegram bridge). They don't count as the user being online. */
+  private observers = new Set<(userId: string, ev: ServerEvent) => void>();
+
+  observe(fn: (userId: string, ev: ServerEvent) => void): () => void {
+    this.observers.add(fn);
+    return () => { this.observers.delete(fn); };
+  }
 
   subscribe(userId: string, fn: Listener): () => void {
     let set = this.listeners.get(userId);
@@ -17,6 +24,9 @@ class Hub {
   }
 
   emit(userId: string, ev: ServerEvent) {
+    for (const fn of this.observers) {
+      try { fn(userId, ev); } catch { /* ignore broken observer */ }
+    }
     const set = this.listeners.get(userId);
     if (!set) return;
     for (const fn of set) {
