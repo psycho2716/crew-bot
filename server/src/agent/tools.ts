@@ -201,13 +201,11 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => {
       const name = String(a.filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'file.txt';
       const dir = `${BOX_ROOT}/files/${ctx.botId}`;
-      const b64 = Buffer.from(String(a.content), 'utf8').toString('base64');
-      // Chunk the base64 so very large files don't exceed a single command's size.
-      await onScreen(ctx, async (c, s) => {
-        await orgo.bash(c, s, `mkdir -p ${dir} && : > ${dir}/${name}.b64`, 30);
-        for (let i = 0; i < b64.length; i += 60000) await orgo.bash(c, s, `printf '%s' '${b64.slice(i, i + 60000)}' >> ${dir}/${name}.b64`, 30);
-        return orgo.bash(c, s, `base64 -d ${dir}/${name}.b64 > ${dir}/${name} && rm ${dir}/${name}.b64 && wc -c ${dir}/${name}`, 30);
-      }, false);
+      try {
+        await onScreen(ctx, (c) => orgo.writeFile(c, `${dir}/${name}`, Buffer.from(String(a.content), 'utf8')), false);
+      } catch (e: any) {
+        return { output: JSON.stringify({ ok: false, error: `Couldn't save the file: ${String(e?.message ?? e).slice(0, 300)}` }), summary: 'Save failed' };
+      }
       return { output: JSON.stringify({ ok: true, path: `${dir}/${name}` }), summary: `Saved ${name}` };
     },
   },
@@ -307,13 +305,16 @@ export const TOOLS: ToolDef[] = [
       if (!att || att.botId !== ctx.botId) return { output: JSON.stringify({ ok: false, error: 'No attachment with that id in this chat.' }), summary: 'Attachment not found' };
       const dir = `${BOX_ROOT}/inbox`;
       const name = safeName(att.name);
-      const b64 = readAttachment(att).toString('base64');
-      await onScreen(ctx, async (c, s) => {
-        await orgo.bash(c, s, `mkdir -p ${dir} && : > '${dir}/${name}.b64'`, 30);
-        for (let i = 0; i < b64.length; i += 60000) await orgo.bash(c, s, `printf '%s' '${b64.slice(i, i + 60000)}' >> '${dir}/${name}.b64'`, 30);
-        return orgo.bash(c, s, `base64 -d '${dir}/${name}.b64' > '${dir}/${name}' && rm '${dir}/${name}.b64'`, 60);
-      }, false);
-      return { output: JSON.stringify({ ok: true, path: `${dir}/${name}`, bytes: att.size }), summary: `Copied ${name}` };
+      let data: Buffer;
+      try { data = readAttachment(att); } catch {
+        return { output: JSON.stringify({ ok: false, error: 'The uploaded file is no longer stored on the server. Ask the user to attach it again.' }), summary: 'Attachment missing' };
+      }
+      try {
+        const { bytes } = await onScreen(ctx, (c) => orgo.writeFile(c, `${dir}/${name}`, data), false);
+        return { output: JSON.stringify({ ok: true, path: `${dir}/${name}`, bytes }), summary: `Copied ${name}` };
+      } catch (e: any) {
+        return { output: JSON.stringify({ ok: false, error: `Couldn't copy the file: ${String(e?.message ?? e).slice(0, 300)}` }), summary: 'Copy failed' };
+      }
     },
   },
   {

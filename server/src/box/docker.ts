@@ -25,7 +25,7 @@ export class DockerError extends Error {
 interface RunResult { code: number; stdout: string; stderr: string }
 
 /** Run the docker CLI. Never throws on a non-zero exit; callers decide. */
-function docker(args: string[], opts: { input?: string; timeoutMs?: number; maxBytes?: number } = {}): Promise<RunResult> {
+function docker(args: string[], opts: { input?: string | Buffer; timeoutMs?: number; maxBytes?: number } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const p = spawn('docker', args, { windowsHide: true });
     let stdout = '';
@@ -89,11 +89,11 @@ const screenIdOf = (n: number) => (n === 99 ? 'default' : `screen-${n}`);
 const [W, H] = env.orgoResolution.split('x').map(Number);
 
 /** Run a shell command in the container on a screen's display. */
-async function sh(id: string, screen: string | undefined, command: string, opts: { input?: string; timeoutMs?: number } = {}) {
+async function sh(id: string, screen: string | undefined, command: string, opts: { input?: string | Buffer; timeoutMs?: number } = {}) {
   return docker(['exec', '-i', '-e', `DISPLAY=:${displayOf(screen)}`, '-w', '/root', nameOf(id), 'bash', '-lc', command], opts);
 }
 
-async function shOk(id: string, screen: string | undefined, command: string, opts: { input?: string; timeoutMs?: number } = {}) {
+async function shOk(id: string, screen: string | undefined, command: string, opts: { input?: string | Buffer; timeoutMs?: number } = {}) {
   const r = await sh(id, screen, command, opts);
   if (r.code !== 0) throw new DockerError(r.code === 124 ? 504 : 500, (r.stderr || r.stdout).trim().slice(-300) || `exit ${r.code}`);
   return r.stdout;
@@ -249,6 +249,14 @@ export const dockerBox = {
     const r = await sh(id, screen, `{\n${command}\n} 2>&1`, { timeoutMs: (timeout + 5) * 1000 });
     const timedOut = r.code === 124 || r.code === 137;
     return { success: r.code === 0, output: (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd() + (timedOut ? '\n[timed out]' : ''), exit_code: r.code };
+  },
+  /** Write bytes to a file in the container. The data goes over stdin, so any size works (no command-line limit). */
+  async writeFile(id: string, filePath: string, data: Buffer) {
+    const f = `'${filePath.replace(/'/g, `'\\''`)}'`;
+    const out = await shOk(id, undefined, `mkdir -p "$(dirname -- ${f})" && cat > ${f} && wc -c < ${f}`, { input: data, timeoutMs: 300_000 });
+    const bytes = Number(out.trim().split('\n').pop());
+    if (bytes !== data.length) throw new DockerError(500, `Wrote ${bytes || 0} of ${data.length} bytes to ${filePath}`);
+    return { bytes };
   },
   async exportFile(id: string, filePath: string) {
     const r = await sh(id, undefined, `test -f '${filePath.replace(/'/g, `'\\''`)}'`);

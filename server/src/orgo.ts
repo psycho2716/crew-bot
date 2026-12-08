@@ -86,6 +86,23 @@ const orgoCloud = {
   scroll: (id: string, screen: string | undefined, b: { x: number; y: number; direction: 'up' | 'down'; amount: number }) => call('POST', `/computers/${id}/scroll${q(screen)}`, b),
   bash: (id: string, screen: string | undefined, command: string, timeout = 120) =>
     call<{ success: boolean; output: string; exit_code: number }>('POST', `/computers/${id}/bash${q(screen)}`, { command, timeout }, { timeoutMs: (timeout + 40) * 1000 }),
+  /** Write bytes to a file on the computer, in base64 chunks, and check the final size. */
+  async writeFile(id: string, filePath: string, data: Buffer) {
+    const f = `'${filePath.replace(/'/g, `'\\''`)}'`;
+    const tmp = `'${filePath.replace(/'/g, `'\\''`)}.b64'`;
+    const run = async (command: string, timeout = 60): Promise<string> => {
+      const r: { output: string; exit_code: number } = await orgoCloud.bash(id, undefined, command, timeout);
+      if (r.exit_code !== 0) throw new OrgoError(500, 'write_failed', `Couldn't write ${filePath}: ${(r.output ?? '').trim().slice(-300) || `exit ${r.exit_code}`}`);
+      return r.output ?? '';
+    };
+    const b64 = data.toString('base64');
+    await run(`mkdir -p "$(dirname -- ${f})" && : > ${tmp}`);
+    for (let i = 0; i < b64.length; i += 60_000) await run(`printf '%s' '${b64.slice(i, i + 60_000)}' >> ${tmp}`);
+    const out = await run(`base64 -d ${tmp} > ${f} && rm -f ${tmp} && wc -c < ${f}`, 120);
+    const bytes = Number(out.trim().split('\n').pop());
+    if (bytes !== data.length) throw new OrgoError(500, 'write_failed', `Wrote ${bytes || 0} of ${data.length} bytes to ${filePath}`);
+    return { bytes };
+  },
   /** Copy a file off a running computer into workspace storage; returns a signed URL (1 h). */
   exportFile: (id: string, path: string) =>
     call<{ url?: string; file?: { id: string; url?: string; filename?: string }; [k: string]: unknown }>('POST', '/files/export', { desktopId: id, path }, { timeoutMs: 180_000 }),
