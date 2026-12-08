@@ -37,7 +37,7 @@ Crewbot is a self-hosted runtime for these AI teammates that you can run and mod
 
 - **Give every Bot a role.** Set its instructions, appearance, thinking effort, skills, and memories. Make one your primary point of contact.
 - **Pick any model.** Use Grok or any OpenAI-compatible provider (OpenRouter, NVIDIA, OpenAI, Groq, Ollama, …). **Auto** picks a model for you and can stick to free ones.
-- **Put it to work on a computer.** Bots browse websites, run shell commands, and use a full Linux desktop, either on Orgo or in a local Docker container. Watch live, take control, and find saved work in the Library.
+- **Put it to work on a computer.** Bots browse websites, run shell commands, and use a full Linux desktop, either on Orgo or in a local Docker container. Built-in [Playwright MCP](https://github.com/microsoft/playwright-mcp) lets Bots read pages as structured snapshots and click by element instead of by screen position, in the same visible, signed-in Chrome. Watch live, take control, and find saved work in the Library.
 - **Connect your apps.** Google sign-in and app connections run through Composio. Read actions run automatically; Composio write actions pause for approval, with an option to remember your choice.
 - **Build a team.** Bots delegate work, start subagents, create new Bots, and join group chats with @mentions. Import a whole crew from a JSON file; logins and keys you already saved are reused.
 - **Chat naturally.** Reply to specific messages and react with emoji. Bots react back to yours.

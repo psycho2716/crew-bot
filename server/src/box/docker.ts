@@ -15,7 +15,7 @@ export const isDockerId = (id: string | null | undefined) => !!id && id.startsWi
 const nameOf = (id: string) => id.slice(DOCKER_PREFIX.length);
 
 /** Ubuntu 24.04 desktop (docker/desktop). Bump the tag when the Dockerfile changes so computers get rebuilt. */
-export const DOCKER_IMAGE = process.env.TEAMMATES_DOCKER_IMAGE ?? 'teammates-desktop:2';
+export const DOCKER_IMAGE = process.env.TEAMMATES_DOCKER_IMAGE ?? 'teammates-desktop:3';
 const BUILD_DIR = fileURLToPath(new URL('../../../docker/desktop', import.meta.url));
 
 export class DockerError extends Error {

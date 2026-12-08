@@ -27,6 +27,42 @@ export const BOX_ROOT = '/root/teammates';
  */
 export const chromeProfilePattern = (botId: string) => `user-data-dir=.*/profile[s]/${botId}`;
 
+/** Local DevTools port for a Bot's Chrome (inside its own computer only), used to read the page address and by Playwright. */
+export function devtoolsPort(botId: string): number {
+  let h = 0;
+  for (const ch of botId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return 9300 + (h % 600);
+}
+
+/** X display for a screen id. */
+export const displayFor = (screen: string) => (screen === 'default' ? ':99' : `:${screen.replace('screen-', '')}`);
+
+/**
+ * Shell script that makes sure the Bot's Chrome runs on the screen with its DevTools port. With a URL it opens
+ * it (in a new tab when Chrome is already running); without one it only starts Chrome if needed and waits for
+ * the DevTools port. A Chrome started without the port is restarted with it; the profile, and so every
+ * signed-in session, is kept.
+ */
+export function chromeScript(botId: string, screen: string, url?: string): string {
+  const port = devtoolsPort(botId);
+  const pat = chromeProfilePattern(botId);
+  const launch = (target: string) =>
+    `setsid nohup google-chrome --no-sandbox --no-first-run --no-default-browser-check --disable-dev-shm-usage --password-store=basic ` +
+    `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port} ` +
+    `--user-data-dir="$P" --start-maximized ${target} >/tmp/chrome-${botId}.log 2>&1 < /dev/null & `;
+  // The profile path is assembled in a variable ("profile""s") so this shell's own command line never
+  // matches the pkill pattern; otherwise pkill would kill this script before Chrome restarts.
+  const head =
+    `export DISPLAY=${displayFor(screen)}; P="${BOX_ROOT}/profile""s/${botId}"; mkdir -p "$P"; ` +
+    `if pgrep -f "${pat}" >/dev/null && ! curl -s -m 2 http://127.0.0.1:${port}/json/version >/dev/null; then pkill -f "${pat}"; sleep 1.5; fi; `;
+  if (url) return head + `pgrep -f "${pat}" >/dev/null || rm -f "$P"/Singleton*; ` + launch(`'${url.replace(/'/g, '%27')}'`) + `sleep 4; `;
+  return (
+    head +
+    `pgrep -f "${pat}" >/dev/null || { rm -f "$P"/Singleton*; ${launch('about:blank')}}; ` +
+    `for i in $(seq 1 40); do curl -s -m 1 http://127.0.0.1:${port}/json/version >/dev/null && break; sleep 0.5; done; `
+  );
+}
+
 const linkedBoxes = new Set<string>();
 /**
  * Boxes created before the rename keep their data in /root/grokbot. Point BOX_ROOT at it once per box
@@ -229,7 +265,10 @@ async function takeScreen(userId: string, botId: string, computerId: string) {
     const free = !h || h.botId === botId || !getLive(h.botId).isRunning || Date.now() - h.at > HOLD_IDLE_MS;
     if (free) {
       if (h && h.botId !== botId) {
-        try { await orgo.bash(computerId, SHARED_SCREEN, `pkill -f "${chromeProfilePattern(h.botId)}" || true`, 20); } catch { /* best effort */ }
+        // Close the previous Bot's Chrome and its Playwright server ("[p]" keeps pkill from matching this shell).
+        try {
+          await orgo.bash(computerId, SHARED_SCREEN, `pkill -f "${chromeProfilePattern(h.botId)}"; pkill -f "[p]laywright-mcp --cdp-endpoint http://127.0.0.1:${devtoolsPort(h.botId)} "; true`, 20);
+        } catch { /* best effort */ }
       }
       holders.set(userId, { botId, at: Date.now() });
       if (waiting) setLive(botId, { activity: { kind: 'on_its_computer', since: now() } });

@@ -1,4 +1,5 @@
-# Local Linux computer for Crewbot: Ubuntu 24.04 LTS with an XFCE desktop on Xvfb, VNC per screen, xdotool for input.
+# Local Linux computer for Crewbot: Ubuntu 24.04 LTS with an XFCE desktop on Xvfb, VNC per screen, xdotool for input,
+# and Playwright MCP for structured browser control.
 # The server builds this image the first time a user picks "Local Docker" in Settings → Computer.
 FROM ubuntu:24.04
 
@@ -30,6 +31,11 @@ RUN set -eux; arch="$(dpkg --print-architecture)"; \
     fi; \
     rm -rf /var/lib/apt/lists/*; \
     google-chrome --version
+
+# Playwright MCP (pinned; keep in step with PLAYWRIGHT_MCP_VERSION in server/src/playwright.ts). Bots drive their own
+# Chrome through it over the local DevTools port, so it needs Node but no bundled browser.
+COPY playwright.sh /usr/local/bin/teammates-playwright-install
+RUN sed -i 's/$//' /usr/local/bin/teammates-playwright-install && chmod +x /usr/local/bin/teammates-playwright-install     && /usr/local/bin/teammates-playwright-install 0.0.86
 
 COPY screen.sh /usr/local/bin/teammates-screen
 COPY start.sh /usr/local/bin/teammates-start

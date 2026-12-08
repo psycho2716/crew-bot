@@ -2,6 +2,10 @@
 
 Crewbot is MIT-licensed (see `LICENSE`). It bundles or depends on the third-party work listed below. npm dependencies not listed here are covered by their own licenses, included in their packages.
 
+## Playwright MCP
+
+Each Bot computer installs [Playwright MCP](https://github.com/microsoft/playwright-mcp) (`@playwright/mcp`, pinned in `server/src/playwright.ts` and `docker/desktop/Dockerfile`) from npm, together with Node.js from nodejs.org. The tool names, descriptions and input schemas in `server/src/agent/playwright-tools.ts` are taken from it. Playwright MCP is Copyright (c) Microsoft Corporation and licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
 ## Lucide icons
 
 The web UI's icons come from [Lucide](https://lucide.dev), via the `lucide-react` package (pinned to 1.61.0 in `web/package.json`). They are rendered in `web/src/components/Icon.tsx`, `web/src/components/config/glyphs.tsx` and `web/src/components/VoiceCallBar.tsx`.

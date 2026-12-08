@@ -2,7 +2,9 @@ import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { orgo } from '../orgo.js';
-import { BOX_ROOT, chromeProfilePattern, screenFor } from '../computer.js';
+import { BOX_ROOT, chromeScript, devtoolsPort, screenFor } from '../computer.js';
+import { PLAYWRIGHT_TOOL_SPECS } from './playwright-tools.js';
+import { runPlaywright } from '../playwright.js';
 import { appendRow, getBotRow, listRoutines, toRoutine, describeCron } from '../store.js';
 import { getAttachment, readAttachment, safeName } from '../attachments.js';
 import { executeComposio, innerToolSlugs, isReadOnlySlug, toolkitInfo } from '../composio.js';
@@ -45,12 +47,7 @@ interface ToolDef {
   impl: Impl;
 }
 
-/** Local DevTools port for a Bot's Chrome (inside its own computer only), used to read the page address. */
-export function devtoolsPort(botId: string): number {
-  let h = 0;
-  for (const ch of botId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return 9300 + (h % 600);
-}
+export { devtoolsPort };
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
@@ -168,27 +165,7 @@ export const TOOLS: ToolDef[] = [
     activity: 'browsing_web',
     label: 'Browsing a site',
     impl: async (a, ctx) => {
-      const url = String(a.url).replace(/'/g, '%27');
-      await onScreen(ctx, (c, s) => {
-        const display = s === 'default' ? ':99' : `:${s.replace('screen-', '')}`;
-        const port = devtoolsPort(ctx.botId);
-        // Reuse the bot's running Chrome if present (opens a new tab), else start one detached. A Chrome
-        // started without the local DevTools port (which saved logins use to check the page's address)
-        // is restarted with it; the profile, and so every signed-in session, is kept.
-        return orgo.bash(
-          c,
-          s,
-          // The profile path is assembled in a variable ("profile""s") so this shell's own command line never
-          // matches the pkill pattern below; otherwise pkill would kill this script before Chrome restarts.
-          `export DISPLAY=${display}; P="${BOX_ROOT}/profile""s/${ctx.botId}"; mkdir -p "$P"; ` +
-            `if pgrep -f "${chromeProfilePattern(ctx.botId)}" >/dev/null && ! curl -s -m 2 http://127.0.0.1:${port}/json/version >/dev/null; then pkill -f "${chromeProfilePattern(ctx.botId)}"; sleep 1.5; fi; ` +
-            `pgrep -f "${chromeProfilePattern(ctx.botId)}" >/dev/null || rm -f "$P"/Singleton*; ` +
-            `setsid nohup google-chrome --no-sandbox --no-first-run --no-default-browser-check --disable-dev-shm-usage --password-store=basic ` +
-            `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port} ` +
-            `--user-data-dir="$P" --start-maximized '${url}' >/tmp/chrome-${ctx.botId}.log 2>&1 < /dev/null & sleep 4; echo ok`,
-          40,
-        );
-      });
+      await onScreen(ctx, (c, s) => orgo.bash(c, s, chromeScript(ctx.botId, s, String(a.url)) + 'echo ok', 40));
       return shot(ctx, `Opened ${a.url}.`);
     },
   },
@@ -726,6 +703,18 @@ export const TOOLS: ToolDef[] = [
     },
   },
 ];
+
+// Playwright MCP (built into every computer): structured control of the Bot's own Chrome.
+for (const spec of PLAYWRIGHT_TOOL_SPECS) {
+  TOOLS.push({
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters,
+    activity: 'browsing_web',
+    label: 'Using the browser',
+    impl: (a, ctx) => runPlaywright(ctx, spec.name, a ?? {}),
+  });
+}
 
 export const toolMap = new Map(TOOLS.map((t) => [t.name, t]));
 
