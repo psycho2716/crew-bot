@@ -1,0 +1,149 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Bot } from '@shared/types';
+import { configApi, type AutoModels } from '../lib/configApi';
+import { useConfigUI } from '../configStore';
+import { FreeTag } from './config/ModelCombo';
+
+interface Catalog { provider: string | null; defaultModel: string | null; models: string[]; free?: Record<string, string>; error?: string }
+
+let cache: Promise<Catalog> | null = null;
+const loadCatalog = (refresh = false) => {
+  if (!cache || refresh) cache = configApi.currentModels(refresh).catch((e) => { cache = null; return { provider: null, defaultModel: null, models: [], error: (e as Error).message }; });
+  return cache;
+};
+
+/** Short label for a model id: "anthropic/claude-sonnet-5.5" -> "claude-sonnet-5.5". */
+const short = (m: string) => m.split('/').pop() || m;
+const AUTO = 'auto';
+const TIER_LABEL = { fast: 'Fast', standard: 'Standard', powerful: 'Powerful' } as const;
+
+/** Chip in the composer that sets which model this Bot thinks with. */
+export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [cat, setCat] = useState<Catalog | null>(null);
+  const [q, setQ] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [auto, setAuto] = useState<AutoModels | null>(null);
+  const isAuto = bot.model === AUTO;
+  const ref = useRef<HTMLSpanElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { void loadCatalog().then(setCat); }, []);
+  useEffect(() => {
+    if (!open) return;
+    setQ('');
+    configApi.autoModels(bot.id).then(setAuto).catch(() => setAuto(null));
+    requestAnimationFrame(() => input.current?.focus());
+    const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key, true); };
+  }, [open]);
+
+  const matches = useMemo(() => {
+    const all = cat?.models ?? [];
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = words.length ? all.filter((m) => words.every((w) => m.toLowerCase().includes(w))) : all;
+    return list.slice(0, 60);
+  }, [cat, q]);
+
+  const pick = async (model: string | null) => {
+    setSaving(true);
+    try {
+      await configApi.updateBot(bot.id, { model });
+      setOpen(false);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally { setSaving(false); }
+  };
+
+  const current = isAuto ? null : bot.model ?? cat?.defaultModel ?? null;
+  const typed = q.trim();
+  const exact = typed && (cat?.models ?? []).includes(typed);
+  const free = cat?.free ?? {};
+  const tag = (m: string | null | undefined) => (m && free[m] ? <FreeTag why={free[m]} /> : null);
+
+  return (
+    <span className="model-picker" ref={ref}>
+      <button
+        type="button"
+        className={`model-chip${bot.model ? ' is-custom' : ''}${isAuto ? ' is-auto' : ''}`}
+        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={isAuto ? 'Model: Auto (chosen for each request)' : current ? `Model: ${current}${bot.model ? '' : ' (default)'}` : 'Choose a model'}
+      >
+        {isAuto && <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden><path d="M6 1l1.2 3.3L10.5 5.5 7.2 6.7 6 10 4.8 6.7 1.5 5.5l3.3-1.2z" fill="currentColor" /></svg>}
+        {isAuto ? 'Auto' : current ? short(current) : 'Model'}
+        {isAuto ? (auto?.chosen.freeOnly && <span className="free-tag">(free)</span>) : tag(current)}
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open && (
+        <div className="model-pop" role="dialog" aria-label={`Model for ${bot.name}`}>
+          <div className="model-pop__head">
+            <input
+              ref={input}
+              className="model-pop__search"
+              value={q}
+              placeholder={cat?.models.length ? `Search ${cat.models.length} models or type an id` : 'Type a model id'}
+              spellCheck={false}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                if (matches.length === 1) void pick(matches[0]);
+                else if (typed) void pick(typed);
+              }}
+            />
+          </div>
+          <div className="model-pop__list" role="listbox">
+            {!q && (
+              <button type="button" role="option" aria-selected={isAuto} className={`model-pop__item model-pop__auto${isAuto ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(AUTO)}>
+                <span className="model-pop__auto-text">
+                  <span>Auto</span>
+                  <span className="model-pop__auto-sub">
+                    {isAuto && auto?.last
+                      ? <>Last: {TIER_LABEL[auto.last.tier]} · {short(auto.last.model)}, for {auto.last.reason}</>
+                      : auto?.chosen.freeOnly ? 'Picks a free model for each request: quick, everyday or powerful'
+                      : 'Picks a model for each request: quick, everyday or powerful'}
+                  </span>
+                  {auto?.error && <span className="model-pop__auto-sub is-error">{auto.error}</span>}
+                  {auto && !auto.error && (
+                    <span className="model-pop__tiers">
+                      {(['fast', 'standard', 'powerful'] as const).map((t) => (
+                        <span key={t} className={`model-pop__tier${isAuto && auto.last?.tier === t ? ' is-last' : ''}`} title={auto.models[t]}><b>{TIER_LABEL[t]}</b> {short(auto.models[t])}{tag(auto.models[t])}</span>
+                      ))}
+                    </span>
+                  )}
+                </span>
+              </button>
+            )}
+            <button type="button" role="option" aria-selected={!bot.model} className={`model-pop__item${!bot.model ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(null)}>
+              <span>Account default</span>
+              <span className="model-pop__hint">{cat?.defaultModel ?? '…'}{tag(cat?.defaultModel)}</span>
+            </button>
+            {typed && !exact && (
+              <button type="button" role="option" aria-selected={false} className="model-pop__item" disabled={saving} onClick={() => pick(typed)}>
+                <span>Use “{typed}”</span>
+              </button>
+            )}
+            {matches.filter((m) => m !== AUTO).map((m) => (
+              <button key={m} type="button" role="option" aria-selected={bot.model === m} className={`model-pop__item${bot.model === m ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(m)}>
+                <span>{m}{tag(m)}</span>
+              </button>
+            ))}
+            {!cat && <div className="model-pop__note">Loading models…</div>}
+            {cat?.error && <div className="model-pop__note">Couldn’t list models: {cat.error}. You can still type a model id.</div>}
+            {cat && !cat.error && q && !matches.length && <div className="model-pop__note">No listed model matches.</div>}
+          </div>
+          <div className="model-pop__foot">
+            <span>{cat?.provider ? `On ${cat.provider}` : 'No AI provider set up'}</span>
+            <button type="button" className="link-btn" onClick={() => { setOpen(false); useConfigUI.getState().openAppSettings('ai'); }}>{isAuto ? 'Auto settings' : 'Change provider'}</button>
+            <button type="button" className="link-btn" onClick={() => void loadCatalog(true).then(setCat)}>Refresh</button>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}

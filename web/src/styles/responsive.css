@@ -1,0 +1,65 @@
+/* ---------- small screens: narrow windows/tablets (≤1100px) and phones (≤760px) ---------- */
+
+/* Mobile browsers: size to the visible area, not behind the address bar. */
+@supports (height: 100dvh) { html, body, #root { height: 100dvh; } }
+
+.app__scrim { position: fixed; inset: 0; z-index: 40; background: var(--color-bg-scrim); animation: fade 160ms ease-out; }
+.chat__menu-btn { position: relative; }
+.chat__menu-dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--color-warn, #E8A100); box-shadow: 0 0 0 2px var(--color-bg-pane); }
+
+/* Narrow: the chat takes the full width; details slide over it from the right. */
+@media (max-width: 1100px) {
+  .chat { min-width: 0; }
+  .details {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 50; width: min(360px, 100vw);
+    box-shadow: -12px 0 40px #00000033; animation: details-in 220ms var(--ease-out);
+  }
+  @keyframes details-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+}
+
+/* Phones: one screen at a time. */
+@media (max-width: 760px) {
+  /* The Bot list is a drawer from the left. */
+  .sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 60; width: min(86vw, 340px);
+    transform: translateX(-102%); transition: transform 240ms var(--ease-out), visibility 0s 240ms; visibility: hidden;
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .app.is-nav-open .sidebar { transform: none; visibility: visible; transition: transform 240ms var(--ease-out); box-shadow: 12px 0 40px #00000040; }
+  .app.is-nav-open .app__scrim { z-index: 55; }
+
+  /* Details fill the screen. */
+  .details { width: 100vw; border-left: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+
+  /* Chat header: menu on the left, Bot name centered, details on the right. */
+  .chat__header { height: calc(60px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 12px 0; justify-content: center; }
+  .chat__header--bare { justify-content: flex-start; }
+  .chat__header:not(.chat__header--bare) .chat__menu-btn { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); }
+  .chat__header-right { top: calc(12px + env(safe-area-inset-top)); }
+  .chat__pill-anchor { max-width: calc(100% - 112px); }
+  .chat__pill { padding: 6px 12px 6px 6px; }
+
+  .transcript { padding: calc(64px + env(safe-area-inset-top)) 10px 12px; }
+  .composer-area { padding: 0 8px calc(8px + env(safe-area-inset-bottom)); }
+  .composer { border-radius: 22px; }
+  /* 16px stops iOS from zooming into the field on focus. */
+  .composer__input { font-size: 16px; }
+  .bubble { max-width: calc(100vw - 64px); }
+  .bubble__time { display: none; }
+  .bubble__reply { width: 30px; height: 30px; }
+  .emoji-picker { left: auto; right: -8px; transform: none; }
+  @keyframes emoji-pop { from { opacity: 0; transform: translateY(4px) scale(0.96); } }
+  .emoji-picker.is-adding { width: min(300px, calc(100vw - 24px)); }
+
+  /* Dialogs become sheets from the bottom. */
+  .modal-root { padding: 0; align-items: flex-end; }
+  .modal { width: 100vw !important; max-width: 100vw !important; max-height: 94dvh; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); animation: sheet-up 220ms var(--ease-out); }
+  @keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+  /* Computer viewer: edge to edge, controls wrap. */
+  .viewer__top { padding: env(safe-area-inset-top) 10px 0; height: calc(56px + env(safe-area-inset-top)); }
+  .viewer__stage { padding: 0 4px; }
+  .viewer__bar { flex-wrap: wrap; justify-content: center; gap: 8px; max-width: calc(100vw - 16px); margin: 10px 0 calc(12px + env(safe-area-inset-bottom)); padding: 6px 10px; border-radius: 18px; }
+
+  .toast { max-width: calc(100vw - 32px); }
+}

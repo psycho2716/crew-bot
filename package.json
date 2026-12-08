@@ -1,0 +1,13 @@
+{
+  "name": "crewbot",
+  "private": true,
+  "description": "Crewbot: an open-source take on always-on AI teammates, built on public APIs (xAI, Orgo, Composio). Independent project, not affiliated with or endorsed by xAI.",
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web"
+  },
+  "engines": { "node": ">=22" }
+}

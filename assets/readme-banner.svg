@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
+<title id="title">Crewbot</title>
+<desc id="desc">Your team. Their own computers. Three of the project's geometric bot characters on a warm white background.</desc>
+<rect width="1280" height="360" rx="24" fill="#F8F7F4"/>
+<g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+<rect x="56" y="53" width="8" height="8" rx="4" fill="#14C16F"/>
+<text x="77" y="64" font-size="14" font-weight="600" letter-spacing="2" fill="#686661">OPEN SOURCE · SELF-HOSTED</text>
+<text x="54" y="145" font-size="65" font-weight="700" letter-spacing="-3" fill="#1C1C1C">Crewbot</text>
+<text x="57" y="199" font-size="27" fill="#55534F">Your team. Their own computers.</text>
+<text x="57" y="285" font-size="15" fill="#77746F">BUILT ON</text>
+<text x="150" y="285" font-size="16" font-weight="600" fill="#363430">xAI API  /  Orgo  /  Composio</text>
+</g>
+<path d="M728 64V296" stroke="#E4E1DB"/>
+<svg x="770" y="118" width="136" height="136" viewBox="8 8 84 84"><path d="M10 50a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z" fill="#1E86FC"/><ellipse cx="40" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="46.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="46.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="918" y="78" width="156" height="156" viewBox="8 8 84 84"><path d="M10 61a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM26 46a26 26 0 1 0 52 0a26 26 0 1 0 -52 0ZM54 59a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM30 66a20 20 0 1 0 40 0a20 20 0 1 0 -40 0Z" fill="#FD690F"/><ellipse cx="40" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="56.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="56" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="58" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="56.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="1086" y="128" width="132" height="132" viewBox="8 8 84 84"><path d="M29 33a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM44.59 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM13.41 60a21 21 0 1 0 42 0a21 21 0 1 0 -42 0ZM32 51a18 18 0 1 0 36 0a18 18 0 1 0 -36 0Z" fill="#14C16F"/><ellipse cx="40" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="52.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="52" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="54" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="52.5" r="1.4" fill="#FFFFFF"/></svg>
+</svg>
