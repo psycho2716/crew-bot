@@ -13,17 +13,17 @@ providerApi.use('*', requireUser);
 
 const keyHint = (k: string) => (k ? `…${k.slice(-4)}` : '');
 
-function currentView(userId: string) {
-  const row = getProviderRow(userId);
+async function currentView(userId: string) {
+  const row = await getProviderRow(userId);
   if (!row) return null;
   const key = storedKey(row);
   return { preset: row.preset, baseURL: row.base_url, api: row.api as ApiStyle, model: row.model, vision: !!row.vision, hasKey: !!key, keyHint: keyHint(key), updatedAt: row.updated_at };
 }
 
-providerApi.get('/', (c) => {
+providerApi.get('/', async (c) => {
   return c.json({
     presets: PRESETS,
-    current: currentView(c.get('user').id),
+    current: await currentView(c.get('user').id),
     serverDefault: env.xaiKey ? { name: 'xAI (Grok)', model: env.xaiModel } : null,
   });
 });
@@ -32,7 +32,7 @@ providerApi.get('/', (c) => {
  * Validate a provider from the browser. `apiKey` undefined means "keep the saved key", which is only
  * allowed while the base URL stays the same, so a saved key is never sent to a new host.
  */
-function parse(userId: string, b: any, opts: { requireKey?: boolean } = {}): { input: ProviderInput; keyChanged: boolean } | string {
+async function parse(userId: string, b: any, opts: { requireKey?: boolean } = {}): Promise<{ input: ProviderInput; keyChanged: boolean } | string> {
   const preset = presetById(String(b?.preset ?? ''));
   if (!preset) return 'Pick a provider';
   const base = checkBaseUrl(String(b?.baseURL || preset.baseURL));
@@ -46,7 +46,7 @@ function parse(userId: string, b: any, opts: { requireKey?: boolean } = {}): { i
   let keyChanged = true;
   if (typeof b?.apiKey === 'string') apiKey = b.apiKey.trim().slice(0, 1000);
   else {
-    const row = getProviderRow(userId);
+    const row = await getProviderRow(userId);
     if (row && row.base_url === base.url) { apiKey = storedKey(row); keyChanged = false; }
     else apiKey = ''; // new host: never carry the saved key over
   }
@@ -69,22 +69,22 @@ function describeError(e: any): string {
 
 providerApi.put('/', async (c) => {
   const userId = c.get('user').id;
-  const r = parse(userId, await c.req.json().catch(() => ({})));
+  const r = await parse(userId, await c.req.json().catch(() => ({})));
   if (typeof r === 'string') return c.json({ error: r }, 400);
   const { input, keyChanged } = r;
-  saveProvider(userId, { ...input, apiKey: keyChanged ? input.apiKey : undefined });
-  return c.json({ current: currentView(userId) });
+  await saveProvider(userId, { ...input, apiKey: keyChanged ? input.apiKey : undefined });
+  return c.json({ current: await currentView(userId) });
 });
 
-providerApi.delete('/', (c) => {
-  clearProvider(c.get('user').id);
+providerApi.delete('/', async (c) => {
+  await clearProvider(c.get('user').id);
   return c.json({ current: null });
 });
 
 /** Send a one-line prompt with these settings, without saving them. */
 providerApi.post('/test', async (c) => {
   const userId = c.get('user').id;
-  const r = parse(userId, await c.req.json().catch(() => ({})));
+  const r = await parse(userId, await c.req.json().catch(() => ({})));
   if (typeof r === 'string') return c.json({ ok: false, error: r }, 400);
   const p = buildProvider(withServerKey(r.input));
   const t0 = Date.now();
@@ -103,7 +103,7 @@ providerApi.post('/test', async (c) => {
 providerApi.get('/current-models', async (c) => {
   const userId = c.get('user').id;
   let p;
-  try { p = providerFor(userId); } catch (e: any) { return c.json({ provider: null, defaultModel: null, models: [], free: {}, error: e?.message }); }
+  try { p = await providerFor(userId); } catch (e: any) { return c.json({ provider: null, defaultModel: null, models: [], free: {}, error: e?.message }); }
   const info = { provider: p.name, defaultModel: p.model };
   try {
     const models = await listModels(userId, p, c.req.query('refresh') === '1');
@@ -120,11 +120,11 @@ providerApi.get('/current-models', async (c) => {
 providerApi.get('/auto', async (c) => {
   const userId = c.get('user').id;
   let p;
-  try { p = providerFor(userId); } catch (e: any) { return c.json({ error: e?.message }, 400); }
-  const chosen = getRouting(userId);
+  try { p = await providerFor(userId); } catch (e: any) { return c.json({ error: e?.message }, 400); }
+  const chosen = await getRouting(userId);
   const free = await freeModels(userId, p, chosen);
   const botId = c.req.query('botId');
-  const own = botId ? (db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(botId, userId) as any) : null;
+  const own = botId ? (await db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(botId, userId) as any) : null;
   const last = own ? lastPick(botId!) : null;
   const freeInfo = { models: free.models, detected: free.detected, listed: free.listed, custom: chosen.freeList !== null };
   try {
@@ -140,15 +140,15 @@ providerApi.put('/auto', async (c) => {
   const userId = c.get('user').id;
   const b = await c.req.json<{ fast?: string; powerful?: string; standard?: string; freeOnly?: boolean; freeList?: string[] | null }>().catch(() => ({} as any));
   if (b.freeList !== undefined && b.freeList !== null && !Array.isArray(b.freeList)) return c.json({ error: 'freeList must be a list of model ids or null' }, 400);
-  setRouting(userId, { fast: b.fast, powerful: b.powerful, standard: b.standard, freeOnly: b.freeOnly === undefined ? undefined : !!b.freeOnly, freeList: b.freeList });
-  return c.json({ ok: true, chosen: getRouting(userId) });
+  await setRouting(userId, { fast: b.fast, powerful: b.powerful, standard: b.standard, freeOnly: b.freeOnly === undefined ? undefined : !!b.freeOnly, freeList: b.freeList });
+  return c.json({ ok: true, chosen: await getRouting(userId) });
 });
 
 /** Model ids the provider lists at GET /models, for suggestions. */
 providerApi.post('/models', async (c) => {
   const userId = c.get('user').id;
   const b = await c.req.json().catch(() => ({}));
-  const r = parse(userId, { ...b, model: b?.model || 'x' }, { requireKey: false });
+  const r = await parse(userId, { ...b, model: b?.model || 'x' }, { requireKey: false });
   if (typeof r === 'string') return c.json({ models: [], error: r });
   const p = buildProvider(withServerKey(r.input));
   try {

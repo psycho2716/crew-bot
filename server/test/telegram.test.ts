@@ -52,6 +52,7 @@ Object.assign(process.env, {
   TELEGRAM_API_URL: `http://127.0.0.1:${(mock.address() as AddressInfo).port}`,
   TELEGRAM_POLL_TIMEOUT: '0',
   DB_PATH: path.join(tmp, 'test.db'),
+  DATABASE_URL: 'memory://',
   COMPOSIO_API_KEY: 'test',
   SESSION_SECRET: 'test-secret-test-secret-test-secret',
   TEAMMATES_ATTACHMENTS_DIR: path.join(tmp, 'attachments'),
@@ -72,24 +73,24 @@ const { appendRow, getRow, listRows } = await import('../src/store.js');
 const { initTelegram, telegramApi, toTelegramHtml, splitMarkdown, stopPolling } = await import('../src/telegram.js');
 
 const userId = 'usr_tgtest';
-db.prepare('INSERT INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(userId, 'tg@test.local', 'Tester', now());
-db.prepare('INSERT INTO auth_sessions(token,user_id,created_at,expires_at) VALUES (?,?,?,?)').run('sess_tg', userId, now(), now() + 3600_000);
-const bot = createBot(userId, { name: 'Chief', isPrimary: true }) as { id: string };
+await db.prepare('INSERT INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(userId, 'tg@test.local', 'Tester', now());
+await db.prepare('INSERT INTO auth_sessions(token,user_id,created_at,expires_at) VALUES (?,?,?,?)').run('sess_tg', userId, now(), now() + 3600_000);
+const bot = await createBot(userId, { name: 'Chief', isPrimary: true }) as { id: string };
 const cookie = 'teammates_session=sess_tg';
 const api = (method: string, p = '/', body?: unknown) =>
   telegramApi.request(p, { method, headers: { cookie, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, json: (await r.json()) as any }));
 
-const waitFor = async <T>(fn: () => T | undefined | null | false, what: string, ms = 3000): Promise<T> => {
+const waitFor = async <T>(fn: () => T | undefined | null | false | Promise<T | undefined | null | false>, what: string, ms = 3000): Promise<T> => {
   const end = Date.now() + ms;
   for (;;) {
-    const v = fn();
+    const v = await fn();
     if (v) return v;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
 };
 const sent = (pred: (c: Call) => boolean = () => true) => calls.filter((c) => c.method === 'sendMessage' && pred(c));
-const userRows = () => listRows(bot.id).filter((r: any) => r.kind === 'message' && r.body.role === 'user');
+const userRows = async () => (await listRows(bot.id)).filter((r: any) => r.kind === 'message' && r.body.role === 'user');
 const msg = (chatId: number, extra: Record<string, unknown>) => ({ message: { message_id: msgId++, date: 0, chat: { id: chatId, type: 'private' }, from: { id: chatId, first_name: chatId === OWNER ? 'Owner' : 'Eve' }, ...extra } });
 
 after(() => {
@@ -99,7 +100,7 @@ after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-initTelegram();
+await initTelegram();
 
 test('rejects a malformed token without calling Telegram', async () => {
   const r = await api('PUT', '/', { token: 'nope' });
@@ -116,7 +117,7 @@ test('saves a token checked with getMe and offers a one-time link', async () => 
   assert.match(r.json.linkUrl, /^https:\/\/t\.me\/test_cos_bot\?start=[\w-]+$/);
   assert.ok(calls.some((c) => c.method === 'getMe'));
   assert.ok(!JSON.stringify(r.json).includes(TOKEN), 'token is never sent to the browser');
-  const stored = db.prepare('SELECT token_enc FROM telegram_links WHERE user_id=?').get(userId) as any;
+  const stored = await db.prepare('SELECT token_enc FROM telegram_links WHERE user_id=?').get(userId) as any;
   assert.ok(!String(stored.token_enc).includes(TOKEN), 'token is stored encrypted');
 });
 
@@ -127,7 +128,7 @@ test('only /start with the right code links a chat', async () => {
   await new Promise((r) => setTimeout(r, 200));
   assert.equal((await api('GET')).json.linked, false);
   assert.equal(sent().length, 0, 'strangers get no reply');
-  assert.equal(userRows().length, 0);
+  assert.equal((await userRows()).length, 0);
 
   pending.push(msg(OWNER, { text: `/start ${code}` }));
   await waitFor(() => sent((c) => c.params.chat_id === OWNER).length, 'link confirmation');
@@ -145,15 +146,15 @@ test('only /start with the right code links a chat', async () => {
 test('linked-chat messages go into the Bot chat; others are ignored', async () => {
   pending.push(msg(STRANGER, { text: 'ignore me' }));
   pending.push(msg(OWNER, { text: 'Hello from Telegram' }));
-  const row = await waitFor(() => userRows().find((r: any) => r.body.text === 'Hello from Telegram'), 'user row');
+  const row = await waitFor(async () => (await userRows()).find((r: any) => r.body.text === 'Hello from Telegram'), 'user row');
   assert.ok(row);
-  assert.ok(!userRows().some((r: any) => r.body.text === 'ignore me'));
+  assert.ok(!(await userRows()).some((r: any) => r.body.text === 'ignore me'));
   await waitFor(() => calls.some((c) => c.method === 'sendChatAction' && c.params.chat_id === OWNER && c.params.action === 'typing'), 'typing indicator');
 });
 
 test('photos arrive as attachments', async () => {
   pending.push(msg(OWNER, { photo: [{ file_id: 'small', file_size: 5 }, { file_id: 'big', file_size: 15 }], caption: 'look' }));
-  const row: any = await waitFor(() => userRows().find((r: any) => r.body.text === 'look'), 'photo row');
+  const row: any = await waitFor(async () => (await userRows()).find((r: any) => r.body.text === 'look'), 'photo row');
   assert.equal(row.body.attachments?.length, 1);
   assert.equal(row.body.attachments[0].mime, 'image/jpeg');
   assert.ok(calls.some((c) => c.method === 'getFile' && c.params.file_id === 'big'), 'downloads the largest size');
@@ -163,7 +164,7 @@ test('long Bot replies are split under 4096 chars and formatted as safe HTML', a
   const before = sent().length;
   const para = 'Some **bold** text with <tags> & `code`. '.repeat(40);
   const long = Array.from({ length: 8 }, () => para).join('\n\n');
-  appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: long });
+  await appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: long });
   await waitFor(() => sent().length >= before + 3, 'split reply');
   const parts = sent().slice(before);
   for (const p of parts) {
@@ -176,20 +177,22 @@ test('long Bot replies are split under 4096 chars and formatted as safe HTML', a
 });
 
 test('a streaming update is not sent; a rewrite of a sent row is not sent twice', async () => {
+  // Earlier tests' replies may still be on their way; start counting once they've settled.
+  for (let last = -1; last !== sent().length; ) { last = sent().length; await new Promise((res) => setTimeout(res, 250)); }
   const before = sent().length;
-  const r = appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: 'partial', streaming: true });
+  const r = await appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: 'partial', streaming: true });
   await new Promise((res) => setTimeout(res, 100));
   assert.equal(sent().length, before);
   const { updateRow } = await import('../src/store.js');
-  updateRow(bot.id, r.seq, { type: 'message', role: 'assistant', text: 'final answer', streaming: false });
+  await updateRow(bot.id, r.seq, { type: 'message', role: 'assistant', text: 'final answer', streaming: false });
   await waitFor(() => sent().length === before + 1, 'final reply');
-  updateRow(bot.id, r.seq, { type: 'message', role: 'assistant', text: 'final answer', streaming: false });
+  await updateRow(bot.id, r.seq, { type: 'message', role: 'assistant', text: 'final answer', streaming: false });
   await new Promise((res) => setTimeout(res, 100));
   assert.equal(sent().length, before + 1);
 });
 
 test('question cards become inline buttons, answered only from the linked chat', async () => {
-  const card = appendRow(bot.id, 'card', { type: 'card', card: 'question', question: 'Which day?', options: ['Monday', 'Tuesday'], status: 'pending' } as any);
+  const card = await appendRow(bot.id, 'card', { type: 'card', card: 'question', question: 'Which day?', options: ['Monday', 'Tuesday'], status: 'pending' } as any);
   const q = await waitFor(() => sent((c) => !!c.params.reply_markup?.inline_keyboard).find((c) => String(c.params.text).includes('Which day?')), 'question message');
   const buttons = q.params.reply_markup.inline_keyboard.flat();
   assert.deepEqual(buttons.map((b: any) => b.text), ['Monday', 'Tuesday']);
@@ -197,24 +200,25 @@ test('question cards become inline buttons, answered only from the linked chat',
 
   pending.push({ callback_query: { id: 'cq1', from: { id: STRANGER }, message: { message_id: 1, chat: { id: STRANGER } }, data: tue } });
   await new Promise((r) => setTimeout(r, 200));
-  assert.equal((getRow(bot.id, card.seq)!.body as any).status, 'pending');
+  assert.equal(((await getRow(bot.id, card.seq))!.body as any).status, 'pending');
 
   pending.push({ callback_query: { id: 'cq2', from: { id: OWNER }, message: { message_id: 1, chat: { id: OWNER } }, data: tue } });
-  await waitFor(() => (getRow(bot.id, card.seq)!.body as any).status === 'answered', 'answered card');
-  assert.equal((getRow(bot.id, card.seq)!.body as any).answer, 'Tuesday');
-  assert.ok(calls.some((c) => c.method === 'answerCallbackQuery' && c.params.callback_query_id === 'cq2'));
+  await waitFor(async () => ((await getRow(bot.id, card.seq))!.body as any).status === 'answered', 'answered card');
+  assert.equal(((await getRow(bot.id, card.seq))!.body as any).answer, 'Tuesday');
+  // The card is saved before the callback is acknowledged, so wait for the acknowledgement too.
+  await waitFor(() => calls.some((c) => c.method === 'answerCallbackQuery' && c.params.callback_query_id === 'cq2'), 'callback answered');
   await waitFor(() => calls.some((c) => c.method === 'editMessageReplyMarkup'), 'buttons removed');
 });
 
 test('approval cards get Allow / Deny buttons', async () => {
   const id = 'apr_tgtest';
-  const row = appendRow(bot.id, 'card', { type: 'card', card: 'approval', approvalId: id, title: 'Send email', detail: 'to bob', status: 'pending' } as any);
-  db.prepare('INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,status,created_at) VALUES (?,?,?,?,?,?,?)').run(id, bot.id, row.seq, 'call1', 'gmail_send', 'pending', now());
+  const row = await appendRow(bot.id, 'card', { type: 'card', card: 'approval', approvalId: id, title: 'Send email', detail: 'to bob', status: 'pending' } as any);
+  await db.prepare('INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,status,created_at) VALUES (?,?,?,?,?,?,?)').run(id, bot.id, row.seq, 'call1', 'gmail_send', 'pending', now());
   const m = await waitFor(() => sent((c) => String(c.params.text).includes('Send email')).at(-1), 'approval message');
   const data = m.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
   assert.deepEqual(data, [`ap:${id}:a`, `ap:${id}:A`, `ap:${id}:d`]);
   pending.push({ callback_query: { id: 'cq3', from: { id: OWNER }, message: { message_id: 1, chat: { id: OWNER } }, data: `ap:${id}:d` } });
-  await waitFor(() => (db.prepare('SELECT status FROM approvals WHERE id=?').get(id) as any).status === 'denied', 'denied approval');
+  await waitFor(async () => (await db.prepare('SELECT status FROM approvals WHERE id=?').get(id) as any).status === 'denied', 'denied approval');
 });
 
 test('markdown helpers', () => {
@@ -232,9 +236,9 @@ test('markdown helpers', () => {
 test('disconnect forgets the token and stops replying', async () => {
   const r = await api('DELETE');
   assert.equal(r.json.connected, false);
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM telegram_links').get().n, 0);
+  assert.equal((await db.prepare('SELECT COUNT(*) n FROM telegram_links').get()).n, 0);
   const before = calls.length;
-  appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: 'anyone there?' });
+  await appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: 'anyone there?' });
   await new Promise((res) => setTimeout(res, 150));
   assert.equal(calls.slice(before).filter((c) => c.method === 'sendMessage').length, 0);
 });

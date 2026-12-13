@@ -1,38 +1,96 @@
-import { useState } from 'react';
-import { BotAvatar } from '../avatar/BotAvatar';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { completeRedirect, sendEmailCode, signInWithGoogle, verifyEmailCode } from '../lib/supabase';
+import { desktop } from '../lib/desktop';
 import { useStore } from '../store';
 
 export function SignIn() {
   const devLogin = useStore((s) => s.devLogin);
+  const supabase = useStore((s) => s.supabase);
   const checkAuth = useStore((s) => s.checkAuth);
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [codeSent, setCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(() => (new URLSearchParams(location.search).get('login') === 'failed' ? 'Sign-in didn’t finish. Try again.' : null));
 
-  const dev = async (e: React.FormEvent) => {
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError(null);
+    try { await fn(); } catch (err) { setError((err as Error).message || 'Something went wrong. Try again.'); } finally { setBusy(false); }
+  };
+
+  // Coming back from Google (or an emailed link): finish signing in.
+  useEffect(() => {
+    if (!supabase) return;
+    setBusy(true);
+    completeRedirect(supabase)
+      .then(async (returned) => { if (returned) await checkAuth(); })
+      .catch((err) => setError((err as Error).message || 'Sign-in didn’t finish. Try again.'))
+      .finally(() => setBusy(false));
+  }, [supabase, checkAuth]);
+
+  const dev = (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.includes('@')) { setError('Enter an email address'); return; }
-    setBusy(true); setError(null);
-    try { await api.devLogin(email.trim(), name.trim() || undefined); await checkAuth(); } catch (err) { setError((err as Error).message); setBusy(false); }
+    run(async () => { await api.devLogin(email.trim(), name.trim() || undefined); await checkAuth(); });
+  };
+
+  const sendCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    if (!email.includes('@')) { setError('Enter your email address'); return; }
+    run(async () => { await sendEmailCode(supabase, email.trim()); setCodeSent(true); setCode(''); });
+  };
+
+  const verify = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const digits = code.replace(/\D/g, '');
+    if (digits.length < 6) { setError('Enter the 6-digit code from the email'); return; }
+    run(async () => { await verifyEmailCode(supabase, email.trim(), digits); await checkAuth(); });
   };
 
   return (
     <div className="signin">
       <div className="signin__card">
         <div className="signin__hero">
-          <BotAvatar shape="blob" color="black" size={84} />
+          <img className="signin__logo" src="/logo.svg" alt="Crewbot" width={84} height={84} />
         </div>
         <h1 className="signin__title">Crewbot</h1>
         <p className="signin__sub">AI teammates with their own computers. Hand them a task and they get it done.</p>
-        <a className="btn btn--primary signin__google" href="/api/auth/google/start">
-          <GoogleG /> Sign in with Google
-        </a>
+        {supabase ? (
+          <>
+            <button type="button" className="btn btn--primary signin__google" disabled={busy} onClick={() => run(async () => {
+              // Inside the desktop app, Google sign-in happens in the system browser.
+              if (desktop) { await desktop.signInWithBrowser(); await checkAuth(); } else await signInWithGoogle(supabase);
+            })}>
+              <GoogleG /> Sign in with Google
+            </button>
+            <div className="signin__divider signin__or"><span>or use your email</span></div>
+            {!codeSent ? (
+              <form className="signin__dev" onSubmit={sendCode}>
+                <input className="text-input" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />
+                <button type="submit" className="btn btn--secondary" disabled={busy}>{busy ? 'Sending…' : 'Email me a code'}</button>
+              </form>
+            ) : (
+              <form className="signin__dev" onSubmit={verify}>
+                <p className="signin__hint">We sent a 6-digit code to <strong>{email.trim()}</strong>.</p>
+                <input className="text-input signin__code" inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Sign-in code" autoFocus />
+                <button type="submit" className="btn btn--secondary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+                <button type="button" className="link-btn link-btn--small signin__back" disabled={busy} onClick={() => { setCodeSent(false); setError(null); }}>Use a different email</button>
+              </form>
+            )}
+          </>
+        ) : (
+          <a className="btn btn--primary signin__google" href="/api/auth/google/start">
+            <GoogleG /> Sign in with Google
+          </a>
+        )}
         {devLogin && (
           <form className="signin__dev" onSubmit={dev}>
             <div className="signin__divider"><span>Dev sign-in</span></div>
-            <input className="text-input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />
+            <input className="text-input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Dev email" />
             <input className="text-input" placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} aria-label="Name" />
             <button type="submit" className="btn btn--secondary" disabled={busy}>{busy ? 'Signing in…' : 'Continue with email'}</button>
           </form>

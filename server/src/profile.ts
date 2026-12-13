@@ -16,8 +16,8 @@ export function toUser(r: any): User {
   };
 }
 
-export function getUser(userId: string): User | null {
-  const r = db.prepare('SELECT * FROM users WHERE id=?').get(userId);
+export async function getUser(userId: string): Promise<User | null> {
+  const r = await db.prepare('SELECT * FROM users WHERE id=?').get(userId);
   return r ? toUser(r) : null;
 }
 
@@ -52,7 +52,7 @@ export function profileLines(u: User | null): string {
 export interface ProfilePatch { name?: unknown; nickname?: unknown; role?: unknown; timezone?: unknown; about?: unknown; avatarUrl?: unknown }
 
 /** Validate and save. Returns the updated user, or an error message. */
-export function updateProfile(userId: string, p: ProfilePatch): { user: User } | { error: string } {
+export async function updateProfile(userId: string, p: ProfilePatch): Promise<{ user: User } | { error: string }> {
   const sets: string[] = [];
   const vals: unknown[] = [];
   const text = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
@@ -79,7 +79,7 @@ export function updateProfile(userId: string, p: ProfilePatch): { user: User } |
       sets.push('avatar_url=?'); vals.push(url);
     }
   }
-  if (sets.length) db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id=?`).run(...vals, userId);
-  const user = getUser(userId);
+  if (sets.length) await db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id=?`).run(...vals, userId);
+  const user = await getUser(userId);
   return user ? { user } : { error: 'not found' };
 }

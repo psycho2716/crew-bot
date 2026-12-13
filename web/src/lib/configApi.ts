@@ -1,4 +1,4 @@
-import type { Bot, ComputerState, LibraryFile, Memory, Routine, Skill, Task, Toolkit, User } from '@shared/types';
+import type { AppPermission, Bot, ComputerState, LibraryFile, Memory, Routine, Skill, Task, Toolkit, User } from '@shared/types';
 import { ApiError } from './api';
 import type { ImportBot, ImportResult, SetupItem } from '@shared/importer';
 import type { SecretInfo } from '@shared/vault';
@@ -40,7 +40,7 @@ export interface ComputerDetails {
   hibernation: { idleMinutes: number; viewers: number; dryRun: boolean };
 }
 
-export type BotPatch = Partial<Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'mode' | 'model' | 'voiceEngine' | 'geminiVoice'>>;
+export type BotPatch = Partial<Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'mode' | 'model' | 'voiceEngine' | 'geminiVoice' | 'multitask' | 'department'>>;
 
 export type ApiStyle = 'responses' | 'chat';
 
@@ -62,7 +62,8 @@ export interface GeminiState { configured: boolean; source: 'account' | 'server'
 export interface BackendState {
   backend: 'orgo' | 'docker';
   orgo: { available: boolean };
-  docker: { ok: boolean; version?: string; error?: string; image: boolean; imageName: string };
+  /** via: 'desktop' = Docker on the user's PC through the Crewbot desktop app; 'server' = the server's own Docker. */
+  docker: { ok: boolean; version?: string; error?: string; image: boolean; imageName: string; via?: 'desktop' | 'server'; device?: string };
 }
 
 export type AutoTier = 'fast' | 'standard' | 'powerful';
@@ -133,6 +134,7 @@ export const configApi = {
   deletePolicy: (tool: string) => req<{ ok: true }>('DELETE', `/policies/${encodeURIComponent(tool)}`),
 
   connectedApps: () => req<{ connectedApps?: Toolkit[]; connected: string[] }>('GET', '/apps?limit=1'),
+  setAppPermission: (slug: string, permission: AppPermission) => req<{ ok: true; slug: string; permission: AppPermission }>('PUT', `/apps/${encodeURIComponent(slug)}/permission`, { permission }),
   logout: () => req<{ ok: true }>('POST', '/auth/logout'),
   // Import from Grok Bot
   grokPrompt: () => req<{ prompt: string; format: string }>('GET', '/import/grok/prompt'),

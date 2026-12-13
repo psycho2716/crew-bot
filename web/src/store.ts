@@ -3,7 +3,7 @@ import { matches, NARROW, useMedia } from './lib/media';
 import { notifyFor } from './lib/notify';
 import { prefGet, prefSet } from './lib/prefs';
 import type { Bot, ComputerState, LiveState, Routine, Row, ServerEvent, User } from '@shared/types';
-import { api } from './lib/api';
+import { api, type SupabaseConfig } from './lib/api';
 
 export type ModalKind = 'create' | 'search' | 'apps' | 'group' | null;
 
@@ -12,6 +12,8 @@ interface Transcript { generation: number; bySeq: Record<number, Row>; loaded: b
 interface State {
   user: User | null;
   devLogin: boolean;
+  /** Set when the server signs people in with Supabase (Google or an email code). */
+  supabase: SupabaseConfig | null;
   authChecked: boolean;
 
   bots: Bot[];
@@ -58,6 +60,7 @@ const lsSet = prefSet;
 export const useStore = create<State>((set, get) => ({
   user: null,
   devLogin: false,
+  supabase: null,
   authChecked: false,
   bots: [],
   live: {},
@@ -77,19 +80,20 @@ export const useStore = create<State>((set, get) => ({
 
   async checkAuth() {
     try {
-      const { user, devLogin } = await api.me();
-      set({ user, devLogin, authChecked: true });
+      const { user, devLogin, supabase } = await api.me();
+      set({ user, devLogin, supabase: supabase ?? null, authChecked: true });
     } catch {
       set({ user: null, authChecked: true });
     }
   },
 
   async loadBots() {
-    const { bots, live } = await api.bots();
+    const { bots: listed, live } = await api.bots();
+    const bots = listed.filter((b) => !isHelperBot(b));
     const liveMap: Record<string, LiveState> = {};
-    for (const l of live) liveMap[l.botId] = l;
+    for (const l of live) if (!isHelperBot({ id: l.botId })) liveMap[l.botId] = l;
     const sel = get().selectedBotId;
-    const selectedBotId = sel && bots.some((b) => b.id === sel) ? sel : (bots.find((b) => b.isPrimary) ?? bots[0])?.id ?? null;
+    const selectedBotId = sel && !isHelperBot({ id: sel }) && bots.some((b) => b.id === sel) ? sel : (bots.find((b) => b.isPrimary) ?? bots[0])?.id ?? null;
     set({ bots, live: liveMap });
     if (selectedBotId !== get().selectedBotId || !get().transcripts[selectedBotId ?? '']) {
       if (selectedBotId) get().selectBot(selectedBotId);
@@ -147,7 +151,8 @@ export const useStore = create<State>((set, get) => ({
 
   handleEvent(ev) {
     const s = get();
-    if (ev.type === 'rows' || ev.type === 'live') {
+    const helperEvent = (ev.type === 'rows' && isHelperBot({ id: ev.botId })) || (ev.type === 'live' && isHelperBot({ id: ev.state.botId }));
+    if (!helperEvent && (ev.type === 'rows' || ev.type === 'live')) {
       notifyFor(ev, { selectedBotId: s.selectedBotId, botName: (id) => s.bots.find((b) => b.id === id)?.name ?? 'Your Bot', open: (id) => get().selectBot(id) });
     }
     switch (ev.type) {
@@ -167,10 +172,24 @@ export const useStore = create<State>((set, get) => ({
         s.loadBots().catch(console.error);
         return;
       case 'bot': {
+        if (isHelperBot(ev.bot)) {
+          const open = s.selectedBotId === ev.bot.id;
+          const next = dropHelper(s.bots, ev.bot.id, s.selectedBotId);
+          set(next);
+          if (open && next.selectedBotId) get().selectBot(next.selectedBotId);
+          return;
+        }
         const exists = s.bots.some((b) => b.id === ev.bot.id);
         // Opening a bot marks it read; keep the open bot at 0 unread.
         if (ev.bot.id === s.selectedBotId && ev.bot.unread > 0 && document.visibilityState === 'visible') api.markRead(ev.bot.id).catch(() => {});
         set((st) => ({ bots: exists ? st.bots.map((b) => (b.id === ev.bot.id ? ev.bot : b)) : [...st.bots, ev.bot] }));
+        return;
+      }
+      case 'bot-removed': {
+        const open = s.selectedBotId === ev.botId;
+        const next = dropHelper(s.bots, ev.botId, s.selectedBotId);
+        set(next);
+        if (open && next.selectedBotId) get().selectBot(next.selectedBotId);
         return;
       }
       case 'computer':
@@ -200,7 +219,7 @@ export const useStore = create<State>((set, get) => ({
   set(p) {
     if (p.detailsOpen !== undefined) lsSet(LS_DETAILS, p.detailsOpen ? '1' : '0');
     if (p.sidebarCollapsed !== undefined) lsSet(LS_SIDEBAR, p.sidebarCollapsed ? '1' : '0');
-    set(p);
+    set(p.bots ? { ...p, bots: p.bots.filter((b) => !isHelperBot(b)) } : p);
   },
 }));
 
@@ -211,6 +230,16 @@ export function sortedRows(t: Transcript | undefined): Row[] {
 }
 
 export const displayName = (b: Pick<Bot, 'name' | 'label'>) => (b.label ? `${b.name} · ${b.label}` : b.name);
+
+/** Subagents are created with a `sub_` id. They live inside the parent chat, not in the roster. */
+export const isHelperBot = (b: { id: string }) => b.id.startsWith('sub_');
+
+function dropHelper(bots: Bot[], id: string, selectedBotId: string | null) {
+  const next = bots.filter((b) => b.id !== id);
+  if (selectedBotId !== id) return { bots: next, selectedBotId };
+  const fallback = next.find((b) => b.isPrimary)?.id ?? next[0]?.id ?? null;
+  return { bots: next, selectedBotId: fallback };
+}
 
 export function useSelectedBot(): Bot | undefined {
   return useStore((s) => s.bots.find((b) => b.id === s.selectedBotId));

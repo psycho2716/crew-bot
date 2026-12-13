@@ -1,150 +1,94 @@
-import Database from 'better-sqlite3';
-import fs from 'node:fs';
-import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { fileURLToPath } from 'node:url';
 import { env } from './env.js';
+import { isPostgresUrl, migrate, openDriver, type Driver } from './db-drivers.js';
 
-fs.mkdirSync(path.dirname(env.dbPath), { recursive: true });
-export const db = new Database(env.dbPath);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+/**
+ * The app's database: Postgres. In production that's Supabase (DATABASE_URL, through the session pooler).
+ * Without DATABASE_URL it runs an embedded Postgres (PGlite) in data/pg, so a local install needs no server;
+ * DATABASE_URL=memory:// gives a throwaway one (tests).
+ *
+ * The API mirrors the old better-sqlite3 one, made async: db.prepare(sql).get/all/run(...params),
+ * db.exec(sql), db.transaction(async () => ...). SQL keeps "?" placeholders; they're numbered here.
+ */
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,
-  email TEXT UNIQUE NOT NULL,
-  name TEXT NOT NULL,
-  avatar_url TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  token TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS login_attempts (
-  id TEXT PRIMARY KEY,
-  provisional_user_id TEXT NOT NULL,
-  connected_account_id TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS computers (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  orgo_id TEXT,
-  status TEXT NOT NULL DEFAULT 'absent',
-  error TEXT,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS screens (
-  bot_id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  screen_id TEXT NOT NULL,
-  last_used_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS bots (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  label TEXT NOT NULL DEFAULT '',
-  description TEXT NOT NULL DEFAULT '',
-  instructions TEXT NOT NULL DEFAULT '',
-  avatar_shape TEXT NOT NULL DEFAULT 'blob',
-  avatar_color TEXT NOT NULL DEFAULT 'blue',
-  mode TEXT NOT NULL DEFAULT 'personal',
-  is_primary INTEGER NOT NULL DEFAULT 0,
-  pinned INTEGER NOT NULL DEFAULT 0,
-  effort TEXT NOT NULL DEFAULT 'medium',
-  generation INTEGER NOT NULL DEFAULT 1,
-  next_seq INTEGER NOT NULL DEFAULT 1,
-  rev INTEGER NOT NULL DEFAULT 0,
-  unread INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rows (
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  generation INTEGER NOT NULL,
-  seq INTEGER NOT NULL,
-  updated_seq INTEGER NOT NULL,
-  kind TEXT NOT NULL,
-  body TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (bot_id, generation, seq)
-);
-CREATE INDEX IF NOT EXISTS rows_rev ON rows(bot_id, updated_seq);
-CREATE TABLE IF NOT EXISTS llm_items (
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  generation INTEGER NOT NULL,
-  idx INTEGER NOT NULL,
-  item TEXT NOT NULL,
-  PRIMARY KEY (bot_id, generation, idx)
-);
-CREATE TABLE IF NOT EXISTS pending_turns (
-  bot_id TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
-  state TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS approvals (
-  id TEXT PRIMARY KEY,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  row_seq INTEGER NOT NULL,
-  call_id TEXT NOT NULL,
-  tool TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
-  created_at INTEGER NOT NULL,
-  resolved_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS policies (
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  tool TEXT NOT NULL,
-  mode TEXT NOT NULL,
-  PRIMARY KEY (user_id, tool)
-);
-CREATE TABLE IF NOT EXISTS routines (
-  id TEXT PRIMARY KEY,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  prompt TEXT NOT NULL,
-  schedule TEXT NOT NULL,
-  timezone TEXT NOT NULL DEFAULT 'UTC',
-  enabled INTEGER NOT NULL DEFAULT 1,
-  last_run_at INTEGER,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS tasks (
-  id TEXT PRIMARY KEY,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'working',
-  note TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS memories (
-  id TEXT PRIMARY KEY,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  text TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS skills (
-  id TEXT PRIMARY KEY,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  body TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS composio_sessions (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL
-);
-`);
-
-// Idempotent column migrations for tables that predate a column.
-function addColumn(table: string, col: string, ddl: string) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+export type RunResult = { changes: number };
+export interface Statement {
+  get<T = any>(...params: unknown[]): Promise<T | undefined>;
+  all<T = any>(...params: unknown[]): Promise<T[]>;
+  run(...params: unknown[]): Promise<RunResult>;
 }
-addColumn('bots', 'voice', "TEXT NOT NULL DEFAULT 'luna'");
-addColumn('bots', 'voice_speed', 'REAL NOT NULL DEFAULT 1');
-addColumn('bots', 'voice_language', "TEXT NOT NULL DEFAULT 'auto'");
+
+function databaseTarget(): string {
+  if (env.databaseUrl) return env.databaseUrl;
+  return fileURLToPath(new URL('../../data/pg', import.meta.url));
+}
+
+
+const target = databaseTarget();
+const root: Driver = await openDriver(target);
+
+/** The transaction the current async call chain is inside, if any; its queries must use that connection. */
+const txScope = new AsyncLocalStorage<Driver>();
+const current = () => txScope.getStore() ?? root;
+
+/** "?" → "$1, $2…", leaving "?" inside quoted strings and identifiers alone. Cached per statement text. */
+const numbered = new Map<string, string>();
+export function numberPlaceholders(sql: string): string {
+  let out = numbered.get(sql);
+  if (out !== undefined) return out;
+  out = '';
+  let n = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (quote) {
+      out += ch;
+      if (ch === quote) {
+        if (sql[i + 1] === quote) { out += sql[++i]; continue; } // '' or "" escape
+        quote = null;
+      }
+    } else if (ch === "'" || ch === '"') { quote = ch; out += ch; }
+    else if (ch === '?') out += `$${++n}`;
+    else out += ch;
+  }
+  if (numbered.size > 5000) numbered.clear();
+  numbered.set(sql, out);
+  return out;
+}
+
+/** Values Postgres can't take as-is: undefined becomes NULL, booleans become 0/1 like SQLite stored them. */
+const param = (v: unknown) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v);
+
+export const db = {
+  prepare(sql: string): Statement {
+    const text = numberPlaceholders(sql);
+    // Errors name the statement (not its values), so a failing query can be found from the log.
+    const run = (params: unknown[]) => current().query(text, params.map(param)).catch((e: any) => {
+      if (e && typeof e.message === 'string' && !e.message.includes(' [SQL: ')) e.message += ` [SQL: ${text.replace(/\s+/g, ' ').slice(0, 300)}]`;
+      throw e;
+    });
+    return {
+      async get(...params) { return (await run(params)).rows[0]; },
+      async all(...params) { return (await run(params)).rows; },
+      async run(...params) { return { changes: (await run(params)).count }; },
+    };
+  },
+  /** Run a script of one or more statements with no parameters. */
+  exec(sql: string): Promise<void> { return current().exec(sql); },
+  /**
+   * Run fn in one transaction: everything it awaits through db uses the same connection, and an error rolls
+   * it all back. Nested calls join the outer transaction.
+   */
+  transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (txScope.getStore()) return fn();
+    return root.transaction((tx) => txScope.run(tx, fn));
+  },
+  close(): Promise<void> { return root.close(); },
+  /** "postgres" for a Postgres server (Supabase), "pglite" for the embedded one. */
+  kind: isPostgresUrl(target) ? 'postgres' as const : 'pglite' as const,
+};
+
+await migrate(root, db.kind === 'postgres');
 
 export const now = () => Date.now();

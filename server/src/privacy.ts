@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { findSensitive, PERSONAL_KINDS } from './privacy-detect.js';
+import { findSensitive, linkSpans, PERSONAL_KINDS } from './privacy-detect.js';
 import { maskSecrets, saveSecret, secretName, secretValues } from './vault.js';
 import type { HiddenRef } from './types.js';
 
@@ -9,16 +9,16 @@ import type { HiddenRef } from './types.js';
  * model only ever sees the name; tools fill in the value when they run.
  * `botId` null saves them for all Bots (used for group chats).
  */
-export function protectMessage(userId: string, botId: string | null, text: string): { text: string; hidden: HiddenRef[] } {
-  const known = botId ? secretValues(userId, botId) : sharedValues(userId);
+export async function protectMessage(userId: string, botId: string | null, text: string): Promise<{ text: string; hidden: HiddenRef[] }> {
+  const known = botId ? (await secretValues(userId, botId)) : (await sharedValues(userId));
   const hidden: HiddenRef[] = [];
   const cuts: { s: number; e: number; name: string }[] = [];
 
   for (const f of findSensitive(text)) {
     let name = [...known].find(([, v]) => v === f.value)?.[0];
     if (!name) {
-      name = freeName(userId, botId, f.name);
-      saveSecret(userId, { botId, name, value: f.value, service: cap(f.label), note: 'Kept private from a chat message' });
+      name = await freeName(userId, botId, f.name);
+      await saveSecret(userId, { botId, name, value: f.value, service: cap(f.label), note: 'Kept private from a chat message' });
       known.set(name, f.value);
     }
     for (const [s, e] of f.spans) cuts.push({ s, e, name });
@@ -30,11 +30,22 @@ export function protectMessage(userId: string, botId: string | null, text: strin
 
   // Long saved values typed again anywhere (a password pasted a second time). Short ones like "85"
   // are only hidden where they were found above, so ordinary numbers aren't touched.
+  // Links are left whole: a saved value that also appears in a link (a Drive ID) stays readable there.
   for (const [name, value] of known) {
-    if (value.length >= 6 && out.includes(value)) {
-      out = out.split(value).join(`[secret ${name}]`);
-      if (!hidden.some((h) => h.name === name)) hidden.push({ name, label: 'saved key' });
+    if (value.length < 6 || !out.includes(value)) continue;
+    const links = linkSpans(out);
+    let next = '';
+    let from = 0;
+    let replaced = false;
+    for (let at = out.indexOf(value); at >= 0; at = out.indexOf(value, at + value.length)) {
+      if (links.some(([a, b]) => at < b && at + value.length > a)) continue;
+      next += out.slice(from, at) + `[secret ${name}]`;
+      from = at + value.length;
+      replaced = true;
     }
+    if (!replaced) continue;
+    out = next + out.slice(from);
+    if (!hidden.some((h) => h.name === name)) hidden.push({ name, label: 'saved key' });
   }
   return { text: out, hidden };
 }
@@ -71,14 +82,14 @@ export function hideSecrets(text: string, values: Map<string, string>): string {
   return maskSecrets(text, values);
 }
 
-function sharedValues(userId: string): Map<string, string> {
+async function sharedValues(userId: string): Promise<Map<string, string>> {
   // secretValues needs a Bot; an id no secret uses returns just the shared ones.
-  return secretValues(userId, '__shared__');
+  return await secretValues(userId, '__shared__');
 }
 
-function freeName(userId: string, botId: string | null, base: string): string {
+async function freeName(userId: string, botId: string | null, base: string): Promise<string> {
   const root = secretName(base);
-  const taken = new Set((db.prepare('SELECT name FROM secrets WHERE user_id=? AND (bot_id IS ? OR bot_id IS NULL)').all(userId, botId) as any[]).map((r) => r.name));
+  const taken = new Set((await db.prepare('SELECT name FROM secrets WHERE user_id=? AND (bot_id IS NOT DISTINCT FROM ? OR bot_id IS NULL)').all(userId, botId) as any[]).map((r) => r.name));
   if (!taken.has(root)) return root;
   for (let i = 2; ; i++) if (!taken.has(`${root}_${i}`)) return `${root}_${i}`;
 }

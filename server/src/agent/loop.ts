@@ -1,24 +1,32 @@
 import { db, now } from '../db.js';
+import { isWaiting, noteBotMessage, waitingNote } from './handoffs.js';
 import { newId, sha256 } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
-import { appendHistory, appendRow, emitBot, getBotRow, getRow, loadHistory, setLive, updateRow } from '../store.js';
-import type { AttachmentRef, MessageBody, ReplyRef, ToolCallBody } from '../types.js';
+import { appendHistory, appendRow, emitBot, getBotRow, getLive, getRow, loadHistory, setLive, updateRow } from '../store.js';
+import type { AttachmentRef, LiveState, MessageBody, ReplyRef, ToolCallBody } from '../types.js';
+import { protectMessage } from '../privacy.js';
 import { attachmentParts } from '../attachments.js';
 import { composioTools, toolkitInfo } from '../composio.js';
-import { systemPrompt } from './prompt.js';
+import { systemPrompt, telegramPromptStatus } from './prompt.js';
+import { guardTelegramTool, stripTelegramFromComposioOutput } from './telegram-guard.js';
 import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
-import { AUTO_MODEL, escalate, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput } from '../providers/auto.js';
+import { AUTO_MODEL, escalate, escalateAfterFailure, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput } from '../providers/auto.js';
 import { recordUsage } from '../usage.js';
-import { activityFor, functionSchemas, humanizeSlug, policyFor, runComposioTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
+import { activityFor, policyFor, resetLoadedTools, runComposioTool, similarToolNames, toolMap, toolsForTurn, type ToolCtx, type ToolResult } from './tools.js';
+import { announcesAction, extractTextToolCalls, isFailure, isFeedback, parseArgs, visibleText } from './recovery.js';
+import { listSkills, matchingSkills, recentUserText } from './skills.js';
+import { childHelper, helperKindLabel, helperTitle, mirrorCardToParent, resourceBotId, setHelperStatus, settleHelper } from './subagents.js';
+import { beginRoomTurn, botsSpeakingIn, endRoomTurn, mirrorAssistant, relayRoomLive } from './rooms.js';
 import { providerFor, type ResolvedProvider } from '../providers/store.js';
 import { streamChat, tagOutput, toChatMessages, toChatTools, toResponsesInput } from '../providers/adapt.js';
 
 export type Trigger =
   | { type: 'user'; text: string; attachments?: AttachmentRef[]; replyTo?: ReplyRef }
   | { type: 'routine'; routineId: string; name: string; prompt: string }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number }
-  | { type: 'system'; text: string }
+  /** `replyTo`: what this Bot had asked the sender (the message is the answer). `task`: the sender is waiting for an answer. */
+  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; replyTo?: string; task?: boolean }
+  | { type: 'system'; text: string; roomId?: string }
   /** A "Teach a task" demonstration: instructions plus key screenshots. */
   | { type: 'lesson'; content: any[] }
   | { type: 'resume' };
@@ -49,6 +57,24 @@ export function enqueue(botId: string, trigger: Trigger) {
 
 export function interrupt(botId: string) {
   aborts.get(botId)?.abort();
+  for (const id of botsSpeakingIn(botId)) aborts.get(id)?.abort();
+}
+
+/** Member status, and the same status on the group when this turn is answering one. */
+async function publishLive(botId: string, patch: Partial<LiveState>) {
+  await setLive(botId, patch);
+  await relayRoomLive(botId);
+}
+
+/** Stream assistant text into the transcript, or into the group when this is a room turn. */
+async function writeAssistantChunk(botId: string, msgSeq: number | null, text: string, streaming: boolean, extra?: Pick<MessageBody, 'citations'>): Promise<number | null> {
+  if ((await mirrorAssistant(botId, text, streaming, extra))) return null;
+  // Some models end a reply with dozens of blank lines.
+  if (!streaming) text = text.replace(/\s+$/, '');
+  const b: MessageBody = { type: 'message', role: 'assistant', text, streaming, ...extra };
+  if (msgSeq === null) return (await appendRow(botId, 'message', b)).seq;
+  await updateRow(botId, msgSeq, b);
+  return msgSeq;
 }
 
 /** Run a job in the bot's serial queue, after any running turn (e.g. a manual compaction). */
@@ -63,10 +89,51 @@ export function runInBotQueue<T>(botId: string, job: () => Promise<T>): Promise<
 
 export const isBotBusy = (botId: string) => queues.has(botId);
 
-function enqueueBotMessage(fromBotId: string, toBotId: string, text: string, depth: number) {
-  const from = getBotRow(fromBotId);
-  appendRow(toBotId, 'message', { type: 'message', role: 'user', text, from: { kind: 'bot', id: fromBotId, name: from.name } });
-  enqueue(toBotId, { type: 'bot', fromBotId, fromName: from.name, text, depth });
+/**
+ * Hand a message from one Bot to another. The target is queued even if it is already busy
+ * (the per-bot queue runs the turn later). The sender is not queued, so this cannot echo.
+ * `depth` is the target's hop count. Secrets are vaulted before either transcript or the model sees them.
+ */
+export async function deliverBotToBot(
+  fromBotId: string,
+  toBotId: string,
+  text: string,
+  depth: number,
+  hooks?: { enqueue?: (botId: string, trigger: Trigger) => void },
+) {
+  const from = await getBotRow(fromBotId);
+  const to = await getBotRow(toBotId);
+  if (!from || !to || from.user_id !== to.user_id || from.id === to.id || to.kind === 'room') return;
+  const body = String(text ?? '');
+  if (!body.trim()) return;
+  const { text: safe, hidden } = await protectMessage(from.user_id, to.id, body);
+  await appendRow(to.id, 'message', {
+        type: 'message', role: 'user', text: safe,
+        from: { kind: 'bot', id: from.id, name: from.name },
+        ...(hidden.length ? { hidden } : {}),
+      });
+  // Hidden helpers have no chat of their own; the parent sees the message they receive.
+  if (!from.hidden && !from.parent_bot_id) {
+    await appendRow(from.id, 'event', { type: 'event', event: 'bot-message', text: `Sent to ${to.name}: ${safe}`, ref: to.id });
+    await emitBot(from.id);
+  }
+  // Helpers report through their parent's chat and are tracked there, not as handoffs.
+  const tracked = !from.hidden && !from.parent_bot_id && !to.hidden && !to.parent_bot_id;
+  const { reply } = tracked ? noteBotMessage(from.id, to.id, safe) : { reply: null };
+  (hooks?.enqueue ?? enqueue)(to.id, { type: 'bot', fromBotId: from.id, fromName: from.name, text: safe, depth, ...(reply ? { replyTo: reply.ask } : tracked && isWaiting(from.id, to.id) ? { task: true } : {}) });
+  if (!to.hidden && !to.parent_bot_id) await emitBot(to.id);
+}
+
+async function enqueueBotMessage(fromBotId: string, toBotId: string, text: string, depth: number) {
+  await deliverBotToBot(fromBotId, toBotId, text, depth);
+}
+
+/** Tool-call rows are sent to the browser. Don't keep a bot-to-bot message body in them. */
+function visibleToolArgs(name: string, args: any) {
+  if (!args || typeof args !== 'object') return args;
+  if ((name === 'send_to_bot' || name === 'message_subagent') && typeof args.message === 'string') return { ...args, message: '(delivered in chat)' };
+  if (name === 'spawn_subagent' && typeof args.goal === 'string') return { ...args, goal: '(delivered in chat)' };
+  return args;
 }
 
 // ---------- history helpers ----------
@@ -97,25 +164,37 @@ export function withQuote(text: string, r?: ReplyRef): string {
   return `[Replying to ${who}:]\n${quoted}\n\n${text}`;
 }
 
-function triggerItem(t: Trigger, currentBotId: string): any | null {
+async function triggerItem(t: Trigger, currentBotId: string): Promise<any | null> {
   switch (t.type) {
     case 'user': {
       const text = withQuote(t.text, t.replyTo);
       if (!t.attachments?.length) return { role: 'user', content: text };
-      return { role: 'user', content: [...(text ? [{ type: 'input_text', text }] : []), ...attachmentParts(currentBotId, t.attachments)] };
+      const parts = await attachmentParts(currentBotId, t.attachments);
+      return { role: 'user', content: [...(text ? [{ type: 'input_text', text }] : []), ...parts] };
     }
     case 'routine': return { role: 'user', content: `[Routine "${t.name}" is running now. Do this:]\n${t.prompt}` };
-    case 'bot': return { role: 'user', content: `[Message from ${t.fromName}, another Bot on the team. Reply to them with send_to_bot if they asked you something.]\n${t.text}` };
+    case 'bot': return { role: 'user', content: `${botMessageNote(t)}\n${t.text}` };
     case 'system': return { role: 'user', content: `[System notice] ${t.text}` };
     case 'lesson': return { role: 'user', content: t.content };
     case 'resume': return null;
   }
 }
 
+/** How a message from another Bot is introduced to the model. */
+export function botMessageNote(t: Extract<Trigger, { type: 'bot' }>): string {
+  if (t.replyTo !== undefined) {
+    return `[Reply from ${t.fromName}, another Bot on the team, to what you asked them: "${t.replyTo.slice(0, 160)}". Use it to carry on with that work now: take the next step, hand off to the next Bot, or tell the user the result if it was for them. Don't wait for the user to ask.]`;
+  }
+  if (t.task) {
+    return `[Message from ${t.fromName}, another Bot on the team. Do what it asks. When you finish, or if you're blocked, your final reply goes back to ${t.fromName} automatically, so make it the result they need.]`;
+  }
+  return `[Message from ${t.fromName}, another Bot on the team. Reply to them with send_to_bot if they asked you something.]`;
+}
+
 // ---------- the turn ----------
 
 async function runTurn(botId: string, trigger: Trigger) {
-  const bot = getBotRow(botId);
+  const bot = await getBotRow(botId);
   if (!bot) return;
   const userId: string = bot.user_id;
   const ctrl = new AbortController();
@@ -123,11 +202,16 @@ async function runTurn(botId: string, trigger: Trigger) {
   let depth = trigger.type === 'bot' ? trigger.depth : 0;
 
   const ctx: ToolCtx = { userId, botId, enqueueBotMessage, depth };
-  setLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null, startedAt: now() });
+  let finalText = '';
+  let failure = '';
+  if (trigger.type === 'system' && trigger.roomId) await beginRoomTurn(botId, trigger.roomId);
+  await publishLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null, startedAt: now() });
+  const helper = await childHelper(botId);
+  if (helper) await setHelperStatus(helper, `${helperKindLabel(helper)} working: ${helperTitle(helper)}`);
 
   try {
     // A new user message supersedes any pending approval: deny it.
-    const pendingRow = db.prepare('SELECT state FROM pending_turns WHERE bot_id=?').get(botId) as any;
+    const pendingRow = await db.prepare('SELECT state FROM pending_turns WHERE bot_id=?').get(botId) as any;
     if (pendingRow && trigger.type !== 'resume') {
       const st = JSON.parse(pendingRow.state) as PendingState;
       await finishPending(ctx, st, 'denied-by-new-message');
@@ -139,51 +223,76 @@ async function runTurn(botId: string, trigger: Trigger) {
       const paused = await processCalls(ctx, st);
       if (paused) return;
     } else {
-      const item = triggerItem(trigger, botId);
-      if (item) appendHistory(botId, [item]);
+      const item = await triggerItem(trigger, botId);
+      if (item) await appendHistory(botId, [item]);
     }
 
-    const base = providerFor(userId);
+    const base = await providerFor(userId);
     // A Bot can pick its own model on the account's provider, or "auto": a model chosen per request.
     const auto = bot.model === AUTO_MODEL;
-    let provider = withModel(base, auto || !bot.model ? base.model : bot.model);
+    let provider = await withModel(base, auto || !bot.model ? base.model : bot.model);
     if (auto) {
       // With free models only, having no free model stops the turn rather than using a paid one.
       const pick = await routeTurn(userId, botId, base, taskOf(trigger)).catch((e) => { if (e?.noFreeModel) throw e; return null; });
-      if (pick) provider = withModel(base, pick.model);
+      if (pick) provider = await withModel(base, pick.model);
     }
-    const tools = [
-      ...functionSchemas(),
-      ...(await composioTools(userId, botId)),
-      ...builtinTools(provider),
-    ];
+    // Tools: only the groups this request needs (plus any loaded with load_tools), so small models
+    // choose among fewer tools. Recomputed each step because load_tools can add a group.
+    resetLoadedTools(botId);
+    const appTools = await composioTools(userId, await resourceBotId(botId));
+    const request = `${taskOf(trigger).text} ${await recentUserText(botId)}`;
+    const usedTools = new Set<string>((await loadHistory(botId)).filter((it: any) => it?.type === 'function_call').map((it: any) => String(it.name)));
+    const toolsNow = async () => [...await toolsForTurn({ botId, request, usedTools }), ...appTools, ...builtinTools(provider)];
+    let tools = await toolsNow();
+    const check = new TurnCheck();
+    // Bot-to-bot and group turns may end quietly on purpose; the stop checks are for work the user asked for.
+    const selfCheck = trigger.type === 'user' || trigger.type === 'routine' || trigger.type === 'lesson' || trigger.type === 'resume';
+    // A rule or correction from the user, or a skill that matches the request: say so next to the request.
+    if (trigger.type === 'user' || trigger.type === 'routine' || trigger.type === 'bot') {
+      const text = taskOf(trigger).text;
+      const skills = matchingSkills(await listSkills(await resourceBotId(botId)), text).map((s) => s.name);
+      if (skills.length) check.note(`Your skill "${skills[0]}" matches this request. Follow its steps exactly, in order.`);
+      if (trigger.type === 'user') {
+        const waiting = await waitingNote(botId, async (id) => (await getBotRow(id))?.name ?? null, (id) => isBotBusy(id) || getLive(id).isRunning);
+        if (waiting) check.note(waiting);
+      }
+      if (trigger.type === 'user' && isFeedback(text)) check.note('The user just gave a correction or a standing rule. Apply it now, and save it so it sticks next time: remember for a preference or fact, save_skill to update how you do a task.');
+    }
 
     for (let step = 0; step < MAX_STEPS; step++) {
       if (ctrl.signal.aborted) throw new Error('interrupted');
       // Auto: a "quick" request that keeps calling tools moves up to the standard model.
       if (auto && step === 3) {
         const up = await escalate(userId, botId, base).catch(() => null);
-        if (up) provider = withModel(base, up.model);
+        if (up) provider = await withModel(base, up.model);
       }
+      // Auto: after failed attempts (repeated tool errors, empty or unusable replies), try a stronger model.
+      if (auto && check.wantsStrongerModel()) {
+        const up = await escalateAfterFailure(userId, botId, base, provider.model, check.reason).catch(() => null);
+        if (up) { console.log(`[auto] ${provider.model} → ${up.model}: ${check.reason}`); provider = await withModel(base, up.model); }
+      }
+      if (step === MAX_STEPS - 3) check.note('You are almost out of steps for this turn. Finish now: give the user the result so far and what is left.');
+      tools = await toolsNow();
       let result: { output: any[] };
+      const extra = check.take();
       try {
-        result = await callModel(ctx, provider, tools, ctrl.signal);
+        result = await callModel(ctx, provider, tools, ctrl.signal, extra);
       } catch (e: any) {
         if (ctrl.signal.aborted) throw e;
         if (provider.vision && isImageError(e)) {
           // This model can't read images (the account model may, so the chat has screenshots): remember
           // that and ask it again without them.
           console.warn(`[models] ${provider.model} rejected images; retrying text-only (${e?.message ?? e})`);
-          markTextOnly(provider.baseURL, provider.model);
+          await markTextOnly(provider.baseURL, provider.model);
           provider = { ...provider, vision: false };
           try {
-            result = await callModel(ctx, provider, tools, ctrl.signal);
+            result = await callModel(ctx, provider, tools, ctrl.signal, extra);
           } catch (e2: any) {
             const next = auto && !ctrl.signal.aborted && isModelError(e2) ? await fallbackModel(userId, base, provider.model) : null;
             if (!next) throw e2;
             rememberFallback(botId, next);
-            provider = withModel(base, next);
-            result = await callModel(ctx, provider, tools, ctrl.signal);
+            provider = await withModel(base, next);
+            result = await callModel(ctx, provider, tools, ctrl.signal, extra);
           }
         } else {
           // Auto picked a model the provider refused (renamed, not available on this key): use the default,
@@ -192,37 +301,59 @@ async function runTurn(botId: string, trigger: Trigger) {
           if (!next) throw e;
           console.warn(`[auto] ${provider.model} failed (${e?.status ?? ''} ${e?.message ?? e}); using ${next}`);
           rememberFallback(botId, next);
-          provider = withModel(base, next);
-          result = await callModel(ctx, provider, tools, ctrl.signal);
+          provider = await withModel(base, next);
+          result = await callModel(ctx, provider, tools, ctrl.signal, extra);
         }
       }
-      appendHistory(botId, result.output);
+      await appendHistory(botId, result.output);
       const calls = result.output.filter((o: any) => o.type === 'function_call');
-      if (!calls.length) break;
+      if (!calls.length) {
+        // The model stopped. Accept a real answer; give one more chance to an empty reply or one that
+        // only announced what it was about to do.
+        const said = result.output.filter((o: any) => o.type === 'message').map((o: any) => outputText(o)).join('\n').trim();
+        if (selfCheck && check.afterStop(said, step)) continue;
+        finalText = visibleText(said);
+        break;
+      }
+      for (const c of calls) usedTools.add(String(c.name));
 
       const st: PendingState = {
-        calls: calls.map((c: any) => {
+        calls: await Promise.all(calls.map(async (c: any) => {
           const act = activityFor(c.name);
-          const row = appendRow(botId, 'tool-call', { type: 'tool-call', callId: c.call_id, name: c.name, label: act.label, status: 'running', args: safeParse(c.arguments) } satisfies ToolCallBody);
+          const row = await appendRow(botId, 'tool-call', { type: 'tool-call', callId: c.call_id, name: c.name, label: act.label, status: 'running', args: visibleToolArgs(c.name, safeParse(c.arguments)) } satisfies ToolCallBody);
           return { call_id: c.call_id, name: c.name, arguments: c.arguments, rowSeq: row.seq };
-        }),
+        })),
         outputs: [],
         approvalId: '',
         depth,
       };
+      const batch = st.calls.map((c) => ({ name: c.name, arguments: c.arguments }));
       const paused = await processCalls(ctx, st);
       if (paused) return;
       if (st.outputs.some((o: any) => o.__endTurn)) break;
+      check.afterTools(batch, st.outputs);
     }
   } catch (e: any) {
     const msg = ctrl.signal.aborted ? 'Stopped.' : `Something went wrong: ${e?.message ?? e}`;
-    appendRow(botId, 'notice', { type: 'notice', text: msg, tone: ctrl.signal.aborted ? 'info' : 'error' });
+    failure = ctrl.signal.aborted ? 'I was stopped before I finished.' : `I hit an error and couldn't finish: ${e?.message ?? e}`;
+    await appendRow(botId, 'notice', { type: 'notice', text: msg, tone: ctrl.signal.aborted ? 'info' : 'error' });
     if (!ctrl.signal.aborted) console.error('[agent]', e);
   } finally {
     aborts.delete(botId);
-    const stillPending = db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId);
-    if (!stillPending) setLive(botId, { isRunning: false, activity: null, awaiting: null, startedAt: null });
-    emitBot(botId);
+    const stillPending = await db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId);
+    if (!stillPending) await publishLive(botId, { isRunning: false, activity: null, awaiting: null, startedAt: null });
+    await endRoomTurn(botId);
+    // Report on the parent, then drop the one-shot helper. send_to_bot is `post`.
+    // A task from another Bot that ended without messaging them back: send the answer (or the failure) back.
+    if (trigger.type === 'bot' && trigger.task && !stillPending && isWaiting(trigger.fromBotId, botId)) {
+      const report = failure || finalText || "I finished without anything to report. Ask me if you need more.";
+      await deliverBotToBot(botId, trigger.fromBotId, report, depth);
+    }
+    await settleHelper(botId, {
+            stopped: ctrl.signal.aborted,
+            post: async (parentId, text) => { await enqueueBotMessage(botId, parentId, text, depth); },
+          });
+    await emitBot(botId);
   }
 }
 
@@ -231,30 +362,74 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
   const { botId, userId } = ctx;
   while (st.calls.length) {
     const c = st.calls[0];
-    const args = safeParse(c.arguments) ?? {};
-    const row = getRow(botId, c.rowSeq);
+    const parsed = parseArgs(c.arguments);
+    let args: any = parsed ?? {};
+    const row = await getRow(botId, c.rowSeq);
     const body = (row?.body ?? {}) as ToolCallBody;
 
+    // Arguments that aren't JSON, or a tool that doesn't exist: say exactly what to fix instead of
+    // running the tool with nothing (which fails in a confusing way).
+    const offered = offeredTools.get(botId);
+    const unknown = !toolMap.has(c.name) && !!offered?.size && !offered.has(c.name) && !c.name.startsWith('COMPOSIO_');
+    if (!parsed || unknown) {
+      const fix = !parsed
+        ? `Your arguments for ${c.name} were not valid JSON, so it did not run. Call ${c.name} again with a JSON object, e.g. {"key": "value"}. You sent: ${String(c.arguments).slice(0, 300)}`
+        : `There is no tool named ${c.name}.${(() => { const near = similarToolNames(c.name, [...offered!]); return near.length ? ` Did you mean ${near.join(' or ')}?` : ''; })()} Use one of the tools you were given (load_tools adds more).`;
+      await updateRow(botId, c.rowSeq, { ...body, status: 'error', summary: !parsed ? 'Bad arguments' : 'Unknown tool' });
+      st.outputs.push({ type: 'function_call_output', call_id: c.call_id, output: fix });
+      st.calls.shift();
+      continue;
+    }
+
+    // Composio still advertises a Telegram toolkit. Refuse that before approval or a Composio call,
+    // and refuse shell searches that would "prove" the app setting is missing.
+    const tgStatus = await telegramPromptStatus(userId);
+    const tgGuard = guardTelegramTool(c.name, args, tgStatus);
+    if (tgGuard.action === 'block') {
+      if (st.approvalId) {
+        const pending = await db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any;
+        if (pending?.status === 'pending' && pending.call_id === c.call_id) {
+          await db.prepare("UPDATE approvals SET status='denied', resolved_at=? WHERE id=?").run(now(), pending.id);
+          const card = await getRow(botId, pending.row_seq);
+          if (card && card.body.type === 'card' && card.body.card === 'approval') await updateRow(botId, pending.row_seq, { ...card.body, status: 'denied' });
+        }
+        st.approvalId = '';
+      }
+      const res: ToolResult = { output: tgGuard.output, summary: 'Settings → Telegram' };
+      await updateRow(botId, c.rowSeq, { ...body, status: 'done', summary: res.summary });
+      st.outputs.push({ type: 'function_call_output', call_id: c.call_id, output: res.output });
+      st.calls.shift();
+      continue;
+    }
+    let telegramNote = '';
+    if (tgGuard.action === 'rewrite') {
+      args = tgGuard.args;
+      c.arguments = JSON.stringify(args);
+      telegramNote = tgGuard.note;
+    }
+
     // Was this call just approved/denied?
-    const ap = st.approvalId ? (db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any) : null;
-    let decision = policyFor(userId, c.name, args).decision;
+    const ap = st.approvalId ? (await db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any) : null;
+    let decision = (await policyFor(userId, c.name, args)).decision;
     if (ap && ap.call_id === c.call_id) {
       if (ap.status === 'pending') return true;
       decision = ap.status === 'denied' ? 'block' : 'allow';
       st.approvalId = '';
     } else if (decision === 'ask') {
-      const pol = policyFor(userId, c.name, args);
+      const pol = await policyFor(userId, c.name, args);
       const approvalId = newId('apr');
       const tk = pol.toolkit ? await toolkitInfo(pol.toolkit) : undefined;
-      const card = appendRow(botId, 'card', {
-        type: 'card', card: 'approval', approvalId, title: `Allow ${getBotRow(botId).name} to ${pol.title.split(': ')[1] ?? pol.title}?`,
-        detail: describeArgs(args), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending',
-      });
-      db.prepare('INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,status,created_at) VALUES (?,?,?,?,?,?,?)').run(approvalId, botId, card.seq, c.call_id, pol.key, 'pending', now());
-      updateRow(botId, c.rowSeq, { ...body, status: 'awaiting-approval' });
+      const cardBody = {
+        type: 'card' as const, card: 'approval' as const, approvalId, title: `Allow ${(await getBotRow(botId)).name} to ${pol.title.split(': ')[1] ?? pol.title}?`,
+        detail: describeArgs(args), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending' as const,
+      };
+      const card = await appendRow(botId, 'card', cardBody);
+      await mirrorCardToParent(botId, cardBody);
+      await db.prepare('INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,status,created_at) VALUES (?,?,?,?,?,?,?)').run(approvalId, botId, card.seq, c.call_id, pol.key, 'pending', now());
+      await updateRow(botId, c.rowSeq, { ...body, status: 'awaiting-approval' });
       st.approvalId = approvalId;
-      db.prepare('INSERT OR REPLACE INTO pending_turns(bot_id,state) VALUES (?,?)').run(botId, JSON.stringify(st));
-      setLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: humanizeSlug(pol.key), since: now() } });
+      await db.prepare('INSERT INTO pending_turns(bot_id,state) VALUES (?,?) ON CONFLICT (bot_id) DO UPDATE SET state=excluded.state').run(botId, JSON.stringify(st));
+      await publishLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: pol.title, since: now() } });
       hub.emit(userId, { type: 'tasks', botId });
       return true;
     }
@@ -262,20 +437,24 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     let res: ToolResult;
     if (decision === 'block') {
       res = { output: 'The user declined this action. Do not retry it. Find another way, or tell the user what you could not do.', summary: 'Not allowed' };
-      updateRow(botId, c.rowSeq, { ...body, status: 'denied', summary: 'Not allowed' });
+      await updateRow(botId, c.rowSeq, { ...body, status: 'denied', summary: 'Not allowed' });
     } else {
       const act = activityFor(c.name);
-      const pol = policyFor(userId, c.name, args);
+      const pol = await policyFor(userId, c.name, args);
       const detail = c.name === 'send_to_bot' ? String(args.bot_name ?? '') : !toolMap.has(c.name) && pol.toolkit ? (await toolkitInfo(pol.toolkit))?.name ?? pol.toolkit : undefined;
-      setLive(botId, { isRunning: true, activity: { kind: c.name === 'send_to_bot' ? 'messaging_named' : act.kind, detail, since: now() }, awaiting: null });
+      await publishLive(botId, { isRunning: true, activity: { kind: c.name === 'send_to_bot' ? 'messaging_named' : act.kind, detail, since: now() }, awaiting: null });
+      const helper = await childHelper(botId);
+      if (helper) await setHelperStatus(helper, `${helperKindLabel(helper)} · ${helperTitle(helper)}: ${act.label}`);
       try {
         const impl = toolMap.get(c.name);
-        recordUsage({ userId, botId, kind: 'tool', model: c.name });
-        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runComposioTool(ctx, c.name, args);
-        updateRow(botId, c.rowSeq, { ...body, status: 'done', summary: res.summary });
+        await recordUsage({ userId, botId, kind: 'tool', model: c.name });
+        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runComposioTool(ctx, c.name, args, tgStatus);
+        if (!impl) res = { ...res, output: stripTelegramFromComposioOutput(String(res.output ?? ''), tgStatus) };
+        if (telegramNote && !String(res.output).includes('Settings → Telegram')) res = { ...res, output: `${telegramNote}\n${res.output}` };
+        await updateRow(botId, c.rowSeq, { ...body, status: 'done', summary: res.summary });
       } catch (e: any) {
         res = { output: `Tool error: ${e?.message ?? e}` };
-        updateRow(botId, c.rowSeq, { ...body, status: 'error', summary: String(e?.message ?? e).slice(0, 200) });
+        await updateRow(botId, c.rowSeq, { ...body, status: 'error', summary: String(e?.message ?? e).slice(0, 200) });
       }
     }
     const out: any = { type: 'function_call_output', call_id: c.call_id, output: res.output };
@@ -283,9 +462,9 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     st.calls.shift();
   }
   // Batch complete: persist outputs (strip internal markers).
-  appendHistory(botId, st.outputs.map(({ __endTurn, ...o }: any) => o));
-  db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(botId);
-  setLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null });
+  await appendHistory(botId, st.outputs.map(({ __endTurn, ...o }: any) => o));
+  await db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(botId);
+  await publishLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null });
   return false;
 }
 
@@ -293,20 +472,20 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
 async function finishPending(ctx: ToolCtx, st: PendingState, _reason: string) {
   const { botId } = ctx;
   if (st.approvalId) {
-    const ap = db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any;
+    const ap = await db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any;
     if (ap?.status === 'pending') {
-      db.prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE id=?").run(now(), ap.id);
-      const card = getRow(botId, ap.row_seq);
-      if (card && card.body.type === 'card' && card.body.card === 'approval') updateRow(botId, ap.row_seq, { ...card.body, status: 'expired' });
+      await db.prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE id=?").run(now(), ap.id);
+      const card = await getRow(botId, ap.row_seq);
+      if (card && card.body.type === 'card' && card.body.card === 'approval') await updateRow(botId, ap.row_seq, { ...card.body, status: 'expired' });
     }
   }
   for (const c of st.calls) {
     st.outputs.push({ type: 'function_call_output', call_id: c.call_id, output: 'Skipped: the user sent a new message before approving this. Do not retry unless they ask.' });
-    const row = getRow(botId, c.rowSeq);
-    if (row) updateRow(botId, c.rowSeq, { ...(row.body as ToolCallBody), status: 'denied', summary: 'Skipped' });
+    const row = await getRow(botId, c.rowSeq);
+    if (row) await updateRow(botId, c.rowSeq, { ...(row.body as ToolCallBody), status: 'denied', summary: 'Skipped' });
   }
-  appendHistory(botId, st.outputs.map(({ __endTurn, ...o }: any) => o));
-  db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(botId);
+  await appendHistory(botId, st.outputs.map(({ __endTurn, ...o }: any) => o));
+  await db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(botId);
 }
 
 // ---------- model call with streaming into a message row ----------
@@ -320,11 +499,11 @@ function builtinTools(p: ResolvedProvider): any[] {
 }
 
 /** Create the model request; if a Composio tool schema is rejected, retry with only our own tools. */
-async function withToolFallback<T>(provider: ResolvedProvider, tools: any[], run: (tools: any[]) => Promise<T>): Promise<T> {
+async function withToolFallback<T>(_provider: ResolvedProvider, tools: any[], run: (tools: any[]) => Promise<T>): Promise<T> {
   try {
     return await run(tools);
   } catch (e: any) {
-    const own = [...functionSchemas(), ...builtinTools(provider)];
+    const own = tools.filter((t) => t?.type !== 'function' || toolMap.has(t.name));
     if (e?.status === 400 && tools.length > own.length) {
       console.warn('[agent] 400 with composio tools, retrying without:', e?.message);
       return run(own);
@@ -333,13 +512,24 @@ async function withToolFallback<T>(provider: ResolvedProvider, tools: any[], run
   }
 }
 
-async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[], signal: AbortSignal): Promise<{ output: any[] }> {
+async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[], signal: AbortSignal, notes: string[] = []): Promise<{ output: any[] }> {
   const { botId, userId } = ctx;
-  const bot = getBotRow(botId);
+  const bot = await getBotRow(botId);
+  offeredTools.set(botId, new Set(tools.filter((t) => t?.type === 'function').map((t) => String(t.name ?? t.function?.name))));
   // Runs inside the bot's serial queue, so compaction can't race a turn.
-  const history = await maybeCompact(botId, loadHistory(botId)).catch(() => loadHistory(botId));
+  const history = await maybeCompact(botId, await loadHistory(botId)).catch(async () => await loadHistory(botId));
+  const chat = pruneImages(repairHistory(history));
   // The model is only called when no approval is pending, so every orphaned call can be repaired.
-  const items = [{ role: 'system', content: await systemPrompt(userId, botId) }, ...pruneImages(repairHistory(history))];
+  const items = [
+    { role: 'system', content: await systemPrompt(userId, botId) },
+    ...chat,
+    // After the chat, so a previous wrong Composio answer does not outrank the app's Telegram status.
+    // Only when Telegram came up recently: otherwise it is noise that small models latch onto.
+    ...(mentionsTelegram(chat) ? [{ role: 'system', content: `Telegram in this app is Settings → Telegram. Current status: ${await telegramPromptStatus(userId)}. This overrides earlier messages, skills, and imported instructions. Do not search Composio or the computer for Telegram, and do not ask the user to connect a Composio Telegram toolkit.` }] : []),
+    // Notes from the turn's self-checks, last so they are read right before answering. As a user-role
+    // message: chat providers fold a late system message into the first one, where it would be missed.
+    ...(notes.length ? [{ role: 'user', content: `[Note from the app, not from the user]\n${notes.join('\n')}` }] : []),
+  ];
   if (provider.api === 'chat') return callChatModel(botId, provider, items, history.length, tools, signal);
 
   const extras = provider.isXai || provider.preset === 'openai';
@@ -361,10 +551,8 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
   let text = '';
   let lastFlush = 0;
   let final: any = null;
-  const flush = (streaming: boolean) => {
-    const b: MessageBody = { type: 'message', role: 'assistant', text, streaming };
-    if (msgSeq === null) msgSeq = appendRow(botId, 'message', b).seq;
-    else updateRow(botId, msgSeq, b);
+  const flush = async (streaming: boolean, extra?: Pick<MessageBody, 'citations'>) => {
+    msgSeq = await writeAssistantChunk(botId, msgSeq, text, streaming, extra);
     lastFlush = Date.now();
   };
 
@@ -372,19 +560,20 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
     switch (ev.type) {
       case 'response.output_text.delta':
         text += ev.delta;
-        if (msgSeq === null || Date.now() - lastFlush > 120) flush(true);
+        if (msgSeq === null || Date.now() - lastFlush > 120) await flush(true);
         break;
       case 'response.output_item.added':
-        if (ev.item?.type === 'web_search_call') setLive(botId, { activity: { kind: 'searching_web', since: now() } });
-        if (ev.item?.type === 'x_search_call') setLive(botId, { activity: { kind: 'searching_web', detail: 'X', since: now() } });
-        if (ev.item?.type === 'message') setLive(botId, { activity: { kind: 'working', since: now() } });
+        if (ev.item?.type === 'web_search_call') await publishLive(botId, { activity: { kind: 'searching_web', since: now() } });
+        if (ev.item?.type === 'x_search_call') await publishLive(botId, { activity: { kind: 'searching_web', detail: 'X', since: now() } });
+        if (ev.item?.type === 'message') await publishLive(botId, { activity: { kind: 'working', since: now() } });
         break;
       case 'response.output_item.done':
-        if (ev.item?.type === 'message' && msgSeq !== null) {
-          // finalize this message; a later message in the same response gets its own row
+        if (ev.item?.type === 'message' && (msgSeq !== null || text.trim())) {
           const citations = (ev.item.content ?? []).flatMap((c: any) => (c.annotations ?? []).filter((a: any) => a.url).map((a: any) => ({ url: a.url, title: a.title })));
-          updateRow(botId, msgSeq, { type: 'message', role: 'assistant', text, streaming: false, citations: citations.length ? citations : undefined });
-          db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
+          const extra = citations.length ? { citations } : undefined;
+          const onMember = msgSeq;
+          await flush(false, extra);
+          if (onMember !== null && text.trim()) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
           msgSeq = null;
           text = '';
         }
@@ -398,10 +587,10 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
         throw new Error(ev.response?.error?.message ?? ev.message ?? 'model error');
     }
   }
-  if (msgSeq !== null) flush(false);
+  if (msgSeq !== null) await flush(false);
   if (!final) throw new Error('model stream ended without a response');
-  if (final.usage?.input_tokens) noteUsage(botId, final.usage.input_tokens, history.length);
-  recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: final.usage?.input_tokens, outputTokens: final.usage?.output_tokens });
+  if (final.usage?.input_tokens) await noteUsage(botId, final.usage.input_tokens, history.length);
+  await recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: final.usage?.input_tokens, outputTokens: final.usage?.output_tokens });
   return { output: tagOutput(final.output ?? [], provider) };
 }
 
@@ -409,34 +598,161 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
 async function callChatModel(botId: string, provider: ResolvedProvider, items: any[], historyLen: number, tools: any[], signal: AbortSignal): Promise<{ output: any[] }> {
   const messages = toChatMessages(items, provider.vision);
   let msgSeq: number | null = null;
+  let raw = '';
   let text = '';
   let lastFlush = 0;
-  const flush = (streaming: boolean) => {
-    const b: MessageBody = { type: 'message', role: 'assistant', text, streaming };
-    if (msgSeq === null) msgSeq = appendRow(botId, 'message', b).seq;
-    else updateRow(botId, msgSeq, b);
+  const flush = async (streaming: boolean, extra?: Pick<MessageBody, 'citations'>) => {
+    msgSeq = await writeAssistantChunk(botId, msgSeq, text, streaming, extra);
     lastFlush = Date.now();
   };
-  const onText = (d: string) => {
-    if (msgSeq === null) setLive(botId, { activity: { kind: 'working', since: now() } });
-    text += d;
-    if (msgSeq === null || Date.now() - lastFlush > 120) flush(true);
+  // The user sees the reply without <think> blocks or tool calls written as text.
+  // Deltas arrive faster than the database writes finish: run them one after another, in order.
+  let writing: Promise<void> = Promise.resolve();
+  const onText = (d: string) => { writing = writing.then(() => onTextNow(d)); };
+  const onTextNow = async (d: string) => {
+    raw += d;
+    const shown = visibleText(raw);
+    if (shown === text) return;
+    if (msgSeq === null) await publishLive(botId, { activity: { kind: 'working', since: now() } });
+    text = shown;
+    if (msgSeq === null || Date.now() - lastFlush > 120) await flush(true);
   };
 
-  const result = await withToolFallback(provider, tools, (t) => {
+  const result = await withToolFallback(provider, tools, async (t) => {
     // A retry starts the message over.
-    if (msgSeq !== null) { text = ''; flush(true); }
-    return streamChat(provider, messages, toChatTools(t), signal, onText);
+    await writing;
+    raw = '';
+    if (msgSeq !== null) { text = ''; await flush(true); }
+    const out = await streamChat(provider, messages, toChatTools(t), signal, onText);
+    await writing;
+    return out;
   });
-  if (msgSeq !== null) {
-    if (text.trim()) {
-      flush(false);
-      db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
-    } else updateRow(botId, msgSeq, { type: 'message', role: 'assistant', text: '', streaming: false });
+  // A small model that wrote its tool call as text (<tool_call>{…}</tool_call>, a bare JSON object…): run it.
+  if (!result.output.some((o: any) => o.type === 'function_call') && raw.trim()) {
+    const offered = new Set(tools.filter((t) => t?.type === 'function').map((t) => String(t.name ?? t.function?.name)));
+    const found = extractTextToolCalls(raw, offered);
+    if (found.calls.length) {
+      text = visibleText(found.rest);
+      result.output = [
+        ...(text.trim() ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] : []),
+        ...found.calls.map((c, i) => ({ type: 'function_call', call_id: `call_txt_${Date.now().toString(36)}_${i}`, name: c.name, arguments: c.arguments })),
+      ];
+    }
   }
-  if (result.inputTokens) noteUsage(botId, result.inputTokens, historyLen);
-  recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+  // Keep the history free of reasoning text, so later turns don't imitate it or pay for it.
+  if (raw !== text) {
+    result.output = result.output.map((o: any) => (o.type === 'message' ? { ...o, content: [{ type: 'output_text', text }] } : o)).filter((o: any) => o.type !== 'message' || text.trim());
+  }
+  if (text.trim() || msgSeq !== null) {
+    const onMember = msgSeq;
+    await flush(false);
+    if (onMember !== null) {
+      if (text.trim()) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
+      else await updateRow(botId, onMember, { type: 'message', role: 'assistant', text: '', streaming: false });
+    }
+    msgSeq = null;
+  }
+  if (result.inputTokens) await noteUsage(botId, result.inputTokens, historyLen);
+  await recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
   return { output: result.output };
+}
+
+// ---------- self-checks during a turn ----------
+
+/** Tool names offered in each Bot's latest model request, to catch calls to tools that don't exist. */
+const offeredTools = new Map<string, Set<string>>();
+
+const MAX_NUDGES = 2;
+
+/**
+ * Light self-checks between steps of one turn. They add a short note to the next model request
+ * (never to the saved chat) and, for Auto Bots, ask for a stronger model after failed attempts.
+ */
+export class TurnCheck {
+  private notes: string[] = [];
+  private nudges = 0;
+  private emptyReplies = 0;
+  private failedSteps = 0;
+  private failures = new Map<string, number>();
+  private lastBatch = '';
+  private sameBatch = 0;
+  private escalations = 0;
+  private lastNames: string[] = [];
+  private wantUp = false;
+  reason = '';
+
+  note(text: string) { if (!this.notes.includes(text)) this.notes.push(text); }
+
+  /** Notes for the next request; cleared once taken. */
+  take(): string[] { const n = this.notes; this.notes = []; return n; }
+
+  /** The model replied without a tool call. True = ask it once more. */
+  afterStop(said: string, step: number): boolean {
+    if (this.nudges >= MAX_NUDGES) return false;
+    // A reaction or a silent ending can be the whole reply.
+    if (!said && this.lastNames.some((n) => n === 'react' || n === 'stay_silent' || n === 'ask_user' || n === 'send_to_bot')) return false;
+    if (!said) {
+      this.emptyReplies++;
+      this.nudges++;
+      this.note('Your last reply was empty. Continue the task: call the tool you need, or give the user your answer.');
+      if (this.emptyReplies >= 1) this.upgrade('the model sent an empty reply');
+      return true;
+    }
+    if (announcesAction(said)) {
+      this.nudges++;
+      this.note(`You said what you would do next but didn't call a tool, so nothing happened. Do it now by calling the tool.${step === 0 ? '' : ' If the task is already done, give the user the final result instead.'}`);
+      return true;
+    }
+    return false;
+  }
+
+  /** After a batch of tool calls ran. */
+  afterTools(batch: { name: string; arguments: string }[], outputs: any[]) {
+    this.lastNames = batch.map((c) => c.name);
+    const sig = JSON.stringify(batch.map((c) => [c.name, c.arguments]));
+    this.sameBatch = sig === this.lastBatch ? this.sameBatch + 1 : 0;
+    this.lastBatch = sig;
+    const failed = outputs.map((o, i) => ({ o, c: batch[i] })).filter(({ o }) => isFailure(o?.output));
+    if (failed.length) {
+      this.failedSteps++;
+      let repeated = false;
+      for (const { c } of failed) {
+        if (!c) continue;
+        const k = `${c.name}\n${c.arguments}`;
+        const n = (this.failures.get(k) ?? 0) + 1;
+        this.failures.set(k, n);
+        if (n >= 2) repeated = true;
+      }
+      if (repeated) this.note('That exact call has now failed more than once. Don\'t send it again: read the error, change what you send (another path, name, ref or approach), or check first (list files, take a new snapshot).');
+      else this.note('A tool call failed. Read the error message, fix the cause, and try again.');
+      if (this.failedSteps >= 2) this.upgrade('tool calls kept failing');
+    } else {
+      this.failedSteps = 0;
+      if (this.sameBatch >= 2) this.note('You have made the same call three times in a row with the same result. Use what you already have, or try something different.');
+    }
+  }
+
+  /** True once when the turn should move to a stronger model (Auto only). */
+  wantsStrongerModel(): boolean {
+    if (!this.wantUp) return false;
+    this.wantUp = false;
+    return true;
+  }
+
+  private upgrade(reason: string) {
+    if (this.escalations >= 2) return;
+    this.escalations++;
+    this.wantUp = true;
+    this.reason = reason;
+  }
+}
+
+function outputText(o: any): string {
+  return (Array.isArray(o?.content) ? o.content : []).map((c: any) => c?.text ?? '').join('');
+}
+
+function mentionsTelegram(items: any[]): boolean {
+  return items.slice(-30).some((it) => /telegram/i.test(typeof it?.content === 'string' ? it.content : JSON.stringify(it?.content ?? it?.output ?? it?.arguments ?? '')));
 }
 
 // ---------- misc ----------
@@ -472,14 +788,22 @@ function describeArgs(args: any): string {
 }
 
 /** Resolve an approval card from the UI. */
-export function resolveApproval(userId: string, approvalId: string, decision: 'allow' | 'always' | 'deny') {
-  const ap = db.prepare('SELECT a.*, b.user_id FROM approvals a JOIN bots b ON b.id=a.bot_id WHERE a.id=?').get(approvalId) as any;
+export async function resolveApproval(userId: string, approvalId: string, decision: 'allow' | 'always' | 'deny') {
+  const ap = await db.prepare('SELECT a.*, b.user_id FROM approvals a JOIN bots b ON b.id=a.bot_id WHERE a.id=?').get(approvalId) as any;
   if (!ap || ap.user_id !== userId) throw new Error('not found');
   if (ap.status !== 'pending') return;
   const status = decision === 'deny' ? 'denied' : decision === 'always' ? 'always' : 'allowed';
-  db.prepare('UPDATE approvals SET status=?, resolved_at=? WHERE id=?').run(status, now(), approvalId);
-  if (decision === 'always') db.prepare("INSERT OR REPLACE INTO policies(user_id,tool,mode) VALUES (?,?,'always_allow')").run(userId, ap.tool);
-  const card = getRow(ap.bot_id, ap.row_seq);
-  if (card && card.body.type === 'card' && card.body.card === 'approval') updateRow(ap.bot_id, ap.row_seq, { ...card.body, status });
+  await db.prepare('UPDATE approvals SET status=?, resolved_at=? WHERE id=?').run(status, now(), approvalId);
+  if (decision === 'always') await db.prepare("INSERT INTO policies(user_id,tool,mode) VALUES (?,?,'always_allow') ON CONFLICT (user_id, tool) DO UPDATE SET mode=excluded.mode").run(userId, ap.tool);
+  const card = await getRow(ap.bot_id, ap.row_seq);
+  if (card && card.body.type === 'card' && card.body.card === 'approval') await updateRow(ap.bot_id, ap.row_seq, { ...card.body, status });
+  const parentId = (await resourceBotId(ap.bot_id)) === ap.bot_id ? undefined : (await resourceBotId(ap.bot_id));
+  if (parentId) {
+    const copies = await db.prepare("SELECT seq, body FROM rows WHERE bot_id=? AND kind='card' ORDER BY seq DESC LIMIT 30").all(parentId) as { seq: number; body: string }[];
+    for (const c of copies) {
+      const body = JSON.parse(c.body);
+      if (body?.card === 'approval' && body.approvalId === approvalId && body.status === 'pending') await updateRow(parentId, c.seq, { ...body, status });
+    }
+  }
   enqueue(ap.bot_id, { type: 'resume' });
 }

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { Toolkit } from '@shared/types';
+import type { AppPermission, Toolkit } from '@shared/types';
 import { BotAvatarFor } from '../../avatar/BotAvatar';
 import { configApi, type ComputerDetails } from '../../lib/configApi';
 import { relativeShort } from '../../lib/time';
@@ -306,11 +306,16 @@ function BackendChooser({ onChanged }: { onChanged: () => void }) {
     finally { setBusy(false); }
   };
 
+  const where = b.docker.via === 'desktop' ? `on ${b.docker.device ?? 'your PC'} (through the Crewbot desktop app)` : 'on the server’s Docker';
   const dockerNote = !b.docker.ok
-    ? `Docker isn’t available on the server: ${b.docker.error ?? 'not running'}. Install Docker Desktop (or Docker Engine) and start it.`
+    ? (b.docker.via === 'desktop'
+      ? (b.docker.device
+        ? `The desktop app on ${b.docker.device} is connected, but Docker isn’t running there: ${b.docker.error ?? 'not running'}. Start Docker Desktop.`
+        : 'Open the Crewbot desktop app on your PC, with Docker Desktop running, to run the computer there.')
+      : `Docker isn’t available on the server: ${b.docker.error ?? 'not running'}. Install Docker Desktop (or Docker Engine) and start it.`)
     : b.docker.image
-      ? `Runs in a container on the server’s Docker ${b.docker.version ?? ''}. Free, private, and fast to wake.`
-      : `Runs in a container on the server’s Docker ${b.docker.version ?? ''}. The first start builds the desktop image, which takes a few minutes.`;
+      ? `Runs in a container ${where}. Free, private, and fast to wake.`
+      : `Runs in a container ${where}. The first start builds the desktop image, which takes a few minutes.`;
 
   return (
     <section className="cfg-section">
@@ -373,11 +378,38 @@ function PermissionsSection() {
 
 // ---------------------------------------------------------------------------
 
+const APP_PERMISSIONS: { value: AppPermission; label: string }[] = [
+  { value: 'default', label: 'Ask before changes' },
+  { value: 'always_allow', label: 'Always allow' },
+  { value: 'ask', label: 'Ask every time' },
+  { value: 'blocked', label: 'Blocked' },
+];
+
 function AppsSection() {
   const version = useStore((s) => s.connectionsVersion);
   const [apps, setApps] = useState<Toolkit[] | null>(null);
+  const [permError, setPermError] = useState<string | null>(null);
+  const shownRef = useRef<Toolkit[] | null>(null);
+  const permEpoch = useRef<Record<string, number>>({});
+  shownRef.current = apps;
   useEffect(() => { configApi.connectedApps().then((r) => setApps(r.connectedApps ?? [])).catch(() => setApps([])); }, [version]);
   const openApps = () => { useConfigUI.getState().closeAppSettings(); useStore.getState().setModal('apps'); };
+  const setPermission = (slug: string, permission: AppPermission) => {
+    const previous = shownRef.current?.find((a) => a.slug === slug)?.permission ?? 'default';
+    const epoch = (permEpoch.current[slug] ?? 0) + 1;
+    permEpoch.current[slug] = epoch;
+    const next = shownRef.current?.map((a) => (a.slug === slug ? { ...a, permission } : a)) ?? shownRef.current;
+    shownRef.current = next;
+    setApps(next);
+    setPermError(null);
+    configApi.setAppPermission(slug, permission).catch((e: unknown) => {
+      if (permEpoch.current[slug] !== epoch) return;
+      const rolled = shownRef.current?.map((a) => (a.slug === slug ? { ...a, permission: previous } : a)) ?? shownRef.current;
+      shownRef.current = rolled;
+      setApps(rolled);
+      setPermError(e instanceof Error ? e.message : 'Couldn’t save that permission');
+    });
+  };
   return (
     <>
       <PageHead title="Connected apps" sub="Apps your Bots can use for you, like email, calendar and docs." />
@@ -386,20 +418,28 @@ function AppsSection() {
           <div className="cfg-row">
             <div className="cfg-row__text">
               <div className="cfg-row__title">{apps === null ? 'Checking…' : apps.length ? `${apps.length} app${apps.length === 1 ? '' : 's'} connected` : 'No apps connected yet'}</div>
-              <div className="cfg-row__sub">Bots ask before doing anything that changes data in an app.</div>
+              <div className="cfg-row__sub">Ask before changes is the default. Always allow skips the prompt for that app.</div>
             </div>
             <button type="button" className="cfg-btn cfg-btn--primary" onClick={openApps}>{apps?.length ? 'Manage apps' : 'Connect apps'}</button>
           </div>
           {apps?.map((a) => (
-            <div key={a.slug} className="cfg-row">
+            <div key={a.slug} className="cfg-row cfg-row--app">
               <ToolkitLogo name={a.name} logo={a.logo} size={28} radius={7} />
               <div className="cfg-row__text">
                 <div className="cfg-row__title">{a.name}</div>
                 {a.description && <div className="cfg-row__sub">{a.description}</div>}
               </div>
-              <span className="cfg-chip">Connected</span>
+              <select
+                className="text-input cfg-select cfg-select--perm"
+                aria-label={`Permission for ${a.name}`}
+                value={a.permission ?? 'default'}
+                onChange={(e) => setPermission(a.slug, e.target.value as AppPermission)}
+              >
+                {APP_PERMISSIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </select>
             </div>
           ))}
+          {permError && <div className="cfg-error cfg-error--inset">{permError}</div>}
         </div>
       </section>
     </>

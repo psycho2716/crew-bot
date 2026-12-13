@@ -15,3 +15,7 @@ docs/INTERNAL-*.md
 docs/SPEC.md
 web/screenshots/
 tests/out/
+
+# Logs and local debugging leftovers
+*.log
+cookies.txt

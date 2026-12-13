@@ -3,12 +3,14 @@ import { Hono } from 'hono';
 import { db, now } from './db.js';
 import { hub } from './lib/hub.js';
 import { requireUser, type AuthVars } from './lib/auth.js';
+import { appEnv } from './env.js';
 import { decryptKey, encryptKey } from './providers/store.js';
 import { getBotRow, getRow } from './store.js';
 import { interrupt, resolveApproval } from './agent/loop.js';
 import { answerQuestionCard, deliverUserMessage, lastWebMessageAt } from './messages.js';
 import { MAX_FILE_BYTES, saveSentAttachment } from './attachments.js';
 import type { AttachmentRef, CardBody, MessageBody, Row, ServerEvent } from './types.js';
+import { isFreeTextOption } from './questions.js';
 
 /**
  * Telegram bridge: the user talks to their primary Bot (chief of staff) through their own Telegram bot.
@@ -34,32 +36,7 @@ const WEB_ACTIVE_MS = 15 * 60_000;
 /** Rows older than this are never sent (an old row rewritten, e.g. by a reaction, isn't news). */
 const FRESH_MS = 10 * 60_000;
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS telegram_links (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  token_enc TEXT NOT NULL,
-  bot_tg_id INTEGER NOT NULL,
-  bot_username TEXT NOT NULL,
-  chat_id INTEGER,
-  chat_name TEXT,
-  link_code TEXT,
-  link_expires INTEGER,
-  update_offset INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS telegram_sent (
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  bot_id TEXT NOT NULL,
-  generation INTEGER NOT NULL,
-  seq INTEGER NOT NULL,
-  tg_message_id INTEGER NOT NULL,
-  has_keyboard INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (user_id, bot_id, generation, seq, tg_message_id)
-);
-CREATE INDEX IF NOT EXISTS telegram_sent_msg ON telegram_sent(user_id, tg_message_id);
-`);
+// Schema: server/migrations.
 
 export interface TelegramState {
   /** A bot token is saved. */
@@ -118,8 +95,8 @@ async function downloadFile(token: string, fileId: string): Promise<Buffer> {
 
 interface Link { userId: string; token: string; botTgId: number; botUsername: string; chatId: number | null; chatName: string | null; linkCode: string | null; linkExpires: number | null; offset: number }
 
-function getLink(userId: string): Link | null {
-  const r = db.prepare('SELECT * FROM telegram_links WHERE user_id=?').get(userId) as any;
+async function getLink(userId: string): Promise<Link | null> {
+  const r = await db.prepare('SELECT * FROM telegram_links WHERE user_id=?').get(userId) as any;
   if (!r) return null;
   const token = decryptKey(r.token_enc);
   if (!token) return null; // SESSION_SECRET changed: the user has to paste the token again
@@ -128,10 +105,10 @@ function getLink(userId: string): Link | null {
 
 const newLinkCode = () => crypto.randomBytes(12).toString('base64url');
 const linkUrlFor = (username: string, code: string) => `https://t.me/${username}?start=${code}`;
-const primaryOf = (userId: string) => db.prepare('SELECT * FROM bots WHERE user_id=? AND is_primary=1').get(userId) as any;
+const primaryOf = async (userId: string) => await db.prepare('SELECT * FROM bots WHERE user_id=? AND is_primary=1').get(userId) as any;
 
-function viewOf(userId: string): TelegramState {
-  const l = getLink(userId);
+async function viewOf(userId: string): Promise<TelegramState> {
+  const l = await getLink(userId);
   const pending = !!l?.linkCode && (l.linkExpires ?? 0) > now();
   return {
     connected: !!l,
@@ -143,6 +120,21 @@ function viewOf(userId: string): TelegramState {
     linkExpiresAt: pending ? l!.linkExpires : null,
     error: pollers.get(userId)?.error ?? null,
   };
+}
+
+/** Connection status for the model. Never includes the token or the one-time link code. */
+export async function telegramStatusForPrompt(userId: string): Promise<string> {
+  const s = await viewOf(userId);
+  const who = s.botUsername ? `@${s.botUsername}` : 'the saved bot';
+  const chat = s.chatName ? s.chatName.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+  let status = !s.connected
+    ? 'not connected (no BotFather token saved)'
+    : !s.linked
+      ? `${who} saved; waiting for the user to link their chat`
+      : `connected as ${who}${chat ? `, linked chat "${chat}"` : ', chat linked'}`;
+  if (s.error) status += `; ${s.error.replace(/\s+/g, ' ').trim()}`;
+  if (appEnv('NO_SCHEDULER') === '1') status += '. Polling is off when the scheduler is disabled';
+  return status;
 }
 
 // ---------- polling ----------
@@ -170,7 +162,7 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((r) => {
 async function pollLoop(userId: string, p: Poller) {
   let backoff = 1000;
   while (!p.ctrl.signal.aborted) {
-    const link = getLink(userId);
+    const link = await getLink(userId);
     if (!link) { p.error = 'The saved bot token can’t be read. Paste it again.'; return; }
     try {
       const updates = await tg<any[]>(link.token, 'getUpdates', { offset: link.offset, timeout: POLL_TIMEOUT_S, allowed_updates: ['message', 'callback_query'] }, p.ctrl.signal);
@@ -179,7 +171,7 @@ async function pollLoop(userId: string, p: Poller) {
       for (const u of updates) {
         if (p.ctrl.signal.aborted) return;
         // Move past this update before handling it, so a crash can't replay it forever.
-        db.prepare('UPDATE telegram_links SET update_offset=? WHERE user_id=?').run(u.update_id + 1, userId);
+        await db.prepare('UPDATE telegram_links SET update_offset=? WHERE user_id=?').run(u.update_id + 1, userId);
         try { await handleUpdate(userId, u); } catch (e) { console.warn('[telegram] update failed:', (e as Error).message); }
       }
     } catch (e) {
@@ -200,7 +192,7 @@ async function pollLoop(userId: string, p: Poller) {
 // ---------- incoming ----------
 
 async function handleUpdate(userId: string, u: any) {
-  const link = getLink(userId);
+  const link = await getLink(userId);
   if (!link) return;
   if (u.message) return handleMessage(link, u.message);
   if (u.callback_query) return handleCallback(link, u.callback_query);
@@ -215,15 +207,15 @@ async function handleMessage(link: Link, msg: any) {
   const start = /^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/.exec(text.trim());
   if (start?.[1] && link.linkCode && (link.linkExpires ?? 0) > now() && safeEqual(start[1], link.linkCode)) {
     const name = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || (msg.from?.username ? `@${msg.from.username}` : 'Telegram');
-    db.prepare('UPDATE telegram_links SET chat_id=?, chat_name=?, link_code=NULL, link_expires=NULL, updated_at=? WHERE user_id=?').run(chat.id, name.slice(0, 80), now(), link.userId);
-    const bot = primaryOf(link.userId);
+    await db.prepare('UPDATE telegram_links SET chat_id=?, chat_name=?, link_code=NULL, link_expires=NULL, updated_at=? WHERE user_id=?').run(chat.id, name.slice(0, 80), now(), link.userId);
+    const bot = await primaryOf(link.userId);
     await send(link.userId, { text: `Connected. You’re chatting with ${bot?.name ?? 'your chief of staff'}. Messages here also show in the web app.` });
     return;
   }
   // Everyone except the linked chat is ignored.
   if (link.chatId === null || chat.id !== link.chatId) return;
 
-  const bot = primaryOf(link.userId);
+  const bot = await primaryOf(link.userId);
   if (!bot) { await send(link.userId, { text: 'You don’t have a chief of staff Bot yet. Open the web app to set one up.' }); return; }
   if (start) { await send(link.userId, { text: `You’re connected to ${bot.name}. Just send a message.` }); return; }
   if (/^\/stop(?:@\w+)?$/.test(text.trim())) { interrupt(bot.id); await send(link.userId, { text: 'Stopped.' }); return; }
@@ -234,7 +226,7 @@ async function handleMessage(link: Link, msg: any) {
     if (f.size && f.size > MAX_DOWNLOAD) { failed.push(`${f.name} is over ${Math.round(MAX_DOWNLOAD / 1024 / 1024)} MB`); continue; }
     try {
       const data = await downloadFile(link.token, f.fileId);
-      files.push(saveSentAttachment(link.userId, bot.id, { name: f.name, mime: f.mime, data }));
+      files.push(await saveSentAttachment(link.userId, bot.id, { name: f.name, mime: f.mime, data }));
     } catch (e) {
       failed.push((e as Error).message === 'too big' ? `${f.name} is too big` : `couldn’t get ${f.name}`);
     }
@@ -242,10 +234,10 @@ async function handleMessage(link: Link, msg: any) {
   if (failed.length) await send(link.userId, { text: `Note: ${failed.join('; ')}.` });
   if (!text.trim() && !files.length) return;
 
-  const replySeq = msg.reply_to_message ? seqForTgMessage(link.userId, bot, msg.reply_to_message.message_id) : undefined;
+  const replySeq = msg.reply_to_message ? (await seqForTgMessage(link.userId, bot, msg.reply_to_message.message_id)) : undefined;
   lastTelegramAt.set(link.userId, Date.now());
-  startTyping(link.userId, bot.id);
-  const { hidden } = deliverUserMessage(link.userId, bot, { text, attachments: files, replySeq, channel: 'telegram' });
+  await startTyping(link.userId, bot.id);
+  const { hidden } = await deliverUserMessage(link.userId, bot, { text, attachments: files, replySeq, channel: 'telegram' });
   if (hidden) {
     // The private details are in the vault now; take the original off Telegram too (works within 48 hours).
     const gone = await tg(link.token, 'deleteMessage', { chat_id: link.chatId, message_id: msg.message_id }).then(() => true, () => false);
@@ -272,8 +264,8 @@ function filesOf(msg: any): { fileId: string; name: string; mime: string; size?:
   return out;
 }
 
-function seqForTgMessage(userId: string, bot: any, tgMessageId: number): number | undefined {
-  const r = db.prepare('SELECT seq FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND tg_message_id=?').get(userId, bot.id, bot.generation, tgMessageId) as any;
+async function seqForTgMessage(userId: string, bot: any, tgMessageId: number): Promise<number | undefined> {
+  const r = await db.prepare('SELECT seq FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND tg_message_id=?').get(userId, bot.id, bot.generation, tgMessageId) as any;
   return r?.seq;
 }
 
@@ -281,26 +273,26 @@ async function handleCallback(link: Link, cq: any) {
   const answer = (text?: string) => tg(link.token, 'answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text } : {}) }).catch(() => {});
   if (link.chatId === null || cq.message?.chat?.id !== link.chatId || cq.from?.id !== link.chatId) return; // not the linked chat: ignore
   const data = String(cq.data ?? '');
-  const bot = primaryOf(link.userId);
+  const bot = await primaryOf(link.userId);
   if (!bot) return answer();
 
   const ap = /^ap:([\w-]+):([aAd])$/.exec(data);
   if (ap) {
     const decision = ap[2] === 'a' ? 'allow' : ap[2] === 'A' ? 'always' : 'deny';
-    try { resolveApproval(link.userId, ap[1], decision); } catch { return answer('That request is no longer open.'); }
+    try { await resolveApproval(link.userId, ap[1], decision); } catch { return answer('That request is no longer open.'); }
     lastTelegramAt.set(link.userId, Date.now());
-    if (decision !== 'deny') startTyping(link.userId, bot.id);
+    if (decision !== 'deny') await startTyping(link.userId, bot.id);
     return answer(decision === 'deny' ? 'Denied' : 'Allowed');
   }
   const q = /^q:(\d+):(\d+):(\d+)$/.exec(data);
   if (q) {
     const [gen, seq, idx] = [Number(q[1]), Number(q[2]), Number(q[3])];
-    const row = gen === bot.generation ? getRow(bot.id, seq) : null;
+    const row = gen === bot.generation ? (await getRow(bot.id, seq)) : null;
     const card = row?.body as CardBody | undefined;
     if (card?.type !== 'card' || card.card !== 'question' || card.status !== 'pending' || !card.options[idx]) return answer('That question is no longer open.');
     lastTelegramAt.set(link.userId, Date.now());
-    startTyping(link.userId, bot.id);
-    answerQuestionCard(link.userId, bot, seq, card.options[idx]);
+    await startTyping(link.userId, bot.id);
+    await answerQuestionCard(link.userId, bot, seq, card.options[idx]);
     return answer(card.options[idx].slice(0, 190));
   }
   return answer();
@@ -311,17 +303,17 @@ async function handleCallback(link: Link, cq: any) {
 const typing = new Map<string, { botId: string; timer: NodeJS.Timeout; until: number }>();
 const lastTelegramAt = new Map<string, number>();
 
-function startTyping(userId: string, botId: string) {
+async function startTyping(userId: string, botId: string) {
   stopTyping(userId);
-  const ping = () => {
+  const ping = async () => {
     const t = typing.get(userId);
     if (!t || Date.now() > t.until) { stopTyping(userId); return; }
-    const l = getLink(userId);
+    const l = await getLink(userId);
     if (l?.chatId) void tg(l.token, 'sendChatAction', { chat_id: l.chatId, action: 'typing' }).catch(() => {});
   };
   typing.set(userId, { botId, timer: setInterval(ping, 4500), until: Date.now() + 10 * 60_000 });
   typing.get(userId)!.timer.unref?.();
-  ping();
+  await ping();
 }
 
 function stopTyping(userId: string) {
@@ -345,7 +337,7 @@ interface Outgoing { text: string; keyboard?: { text: string; data: string }[][]
 
 /** Send a message (Markdown from the Bot), split to Telegram's limit; buttons go on the last part. */
 async function send(userId: string, m: Outgoing): Promise<void> {
-  const link = getLink(userId);
+  const link = await getLink(userId);
   if (!link?.chatId) return;
   const parts = splitForHtml(m.text);
   for (let i = 0; i < parts.length; i++) {
@@ -364,8 +356,8 @@ async function send(userId: string, m: Outgoing): Promise<void> {
       }
     }
     if (m.ref && sent?.message_id) {
-      db.prepare('INSERT OR IGNORE INTO telegram_sent(user_id,bot_id,generation,seq,tg_message_id,has_keyboard,created_at) VALUES (?,?,?,?,?,?,?)')
-        .run(userId, m.ref.botId, m.ref.generation, m.ref.seq, sent.message_id, last && m.keyboard ? 1 : 0, now());
+      await db.prepare('INSERT INTO telegram_sent(user_id,bot_id,generation,seq,tg_message_id,has_keyboard,created_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
+                .run(userId, m.ref.botId, m.ref.generation, m.ref.seq, sent.message_id, last && m.keyboard ? 1 : 0, now());
     }
   }
 }
@@ -380,12 +372,12 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const alreadySent = (userId: string, row: Row) =>
-  !!db.prepare('SELECT 1 FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND seq=? LIMIT 1').get(userId, row.botId, row.generation, row.seq);
+const alreadySent = async (userId: string, row: Row) =>
+  !!(await db.prepare('SELECT 1 FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND seq=? LIMIT 1').get(userId, row.botId, row.generation, row.seq));
 
 /** Reserve a row so a later rewrite of it isn't sent twice (the real Telegram id replaces -seq once sent). */
-const reserve = (userId: string, row: Row) =>
-  db.prepare('INSERT OR IGNORE INTO telegram_sent(user_id,bot_id,generation,seq,tg_message_id,has_keyboard,created_at) VALUES (?,?,?,?,?,0,?)').run(userId, row.botId, row.generation, row.seq, -row.seq, now()).changes > 0;
+const reserve = async (userId: string, row: Row) =>
+  (await db.prepare('INSERT INTO telegram_sent(user_id,bot_id,generation,seq,tg_message_id,has_keyboard,created_at) VALUES (?,?,?,?,?,0,?) ON CONFLICT DO NOTHING').run(userId, row.botId, row.generation, row.seq, -row.seq, now())).changes > 0;
 
 /** Replies to messages typed in the web app stay there; Telegram turns, check-ins and routines go to Telegram. */
 function shouldMirror(userId: string) {
@@ -394,7 +386,7 @@ function shouldMirror(userId: string) {
   return !(web > tgAt && Date.now() - web < WEB_ACTIVE_MS);
 }
 
-function onEvent(userId: string, ev: ServerEvent) {
+async function onEvent(userId: string, ev: ServerEvent) {
   if (ev.type !== 'rows' && ev.type !== 'live') return;
   const botId = ev.type === 'rows' ? ev.botId : ev.state.botId;
   if (ev.type === 'live') {
@@ -403,33 +395,33 @@ function onEvent(userId: string, ev: ServerEvent) {
     return;
   }
   // Cheap filter first: only users with a linked chat, only the primary Bot.
-  const link = db.prepare('SELECT chat_id FROM telegram_links WHERE user_id=?').get(userId) as any;
+  const link = await db.prepare('SELECT chat_id FROM telegram_links WHERE user_id=?').get(userId) as any;
   if (!link?.chat_id) return;
-  const bot = getBotRow(botId);
+  const bot = await getBotRow(botId);
   if (!bot?.is_primary || bot.user_id !== userId) return;
-  for (const row of ev.rows) handleRow(userId, row);
+  for (const row of ev.rows) await handleRow(userId, row);
 }
 
-function handleRow(userId: string, row: Row) {
+async function handleRow(userId: string, row: Row) {
   const b = row.body;
-  if (row.kind === 'card' && b.type === 'card') return handleCard(userId, row, b);
+  if (row.kind === 'card' && b.type === 'card') return await handleCard(userId, row, b);
   if (row.kind !== 'message' || b.type !== 'message') return;
   const m = b as MessageBody;
   if (m.role !== 'assistant' || m.streaming || !m.text.trim()) return;
   if (Date.now() - row.createdAt > FRESH_MS || !shouldMirror(userId)) return;
-  if (!reserve(userId, row)) return;
+  if (!(await reserve(userId, row))) return;
   void inOrder(userId, () => send(userId, { text: m.text, ref: { botId: row.botId, generation: row.generation, seq: row.seq } }));
 }
 
-function handleCard(userId: string, row: Row, c: CardBody) {
+async function handleCard(userId: string, row: Row, c: CardBody) {
   if (c.status !== 'pending') {
     // Resolved (here or in the web app): take the buttons off the Telegram message.
-    const sent = db.prepare('SELECT tg_message_id FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND seq=? AND has_keyboard=1').all(userId, row.botId, row.generation, row.seq) as any[];
+    const sent = await db.prepare('SELECT tg_message_id FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND seq=? AND has_keyboard=1').all(userId, row.botId, row.generation, row.seq) as any[];
     if (!sent.length) return;
-    db.prepare('UPDATE telegram_sent SET has_keyboard=0 WHERE user_id=? AND bot_id=? AND generation=? AND seq=?').run(userId, row.botId, row.generation, row.seq);
+    await db.prepare('UPDATE telegram_sent SET has_keyboard=0 WHERE user_id=? AND bot_id=? AND generation=? AND seq=?').run(userId, row.botId, row.generation, row.seq);
     const note = c.card === 'approval' ? ({ allowed: '✅ Allowed', always: '✅ Always allowed', denied: '🚫 Denied', expired: '⌛ Expired' } as Record<string, string>)[c.status] : c.card === 'question' ? (c.answer ? `✅ ${c.answer}` : 'Dismissed') : null;
     void inOrder(userId, async () => {
-      const l = getLink(userId);
+      const l = await getLink(userId);
       if (!l?.chatId) return;
       for (const s of sent) {
         await tg(l.token, 'editMessageReplyMarkup', { chat_id: l.chatId, message_id: s.tg_message_id, reply_markup: { inline_keyboard: note ? [[{ text: note, callback_data: 'noop' }]] : [] } }).catch(() => {});
@@ -437,7 +429,7 @@ function handleCard(userId: string, row: Row, c: CardBody) {
     });
     return;
   }
-  if (Date.now() - row.createdAt > FRESH_MS || !shouldMirror(userId) || alreadySent(userId, row)) return;
+  if (Date.now() - row.createdAt > FRESH_MS || !shouldMirror(userId) || (await alreadySent(userId, row))) return;
   const ref = { botId: row.botId, generation: row.generation, seq: row.seq };
   let out: Outgoing | null = null;
   if (c.card === 'approval') {
@@ -453,15 +445,21 @@ function handleCard(userId: string, row: Row, c: CardBody) {
       ref,
     };
   } else if (c.card === 'question') {
+    const fields = c.fields ?? [];
+    const choices = c.options.map((o, i) => ({ o, i })).filter(({ o }) => !isFreeTextOption(o));
+    const notes: string[] = [];
+    if (fields.length) notes.push(fields.map((f) => (f.placeholder ? `${f.label} (${f.placeholder})` : f.label)).join('\n'));
+    if (c.options.some(isFreeTextOption)) notes.push('Reply with your own answer.');
+    else if (!choices.length) notes.push('Reply with your answer.');
     out = {
-      text: `❓ ${c.question}${c.options.length ? '' : '\n\nReply with your answer.'}`,
-      keyboard: c.options.length ? c.options.map((o, i) => [{ text: o.slice(0, 60), data: `q:${row.generation}:${row.seq}:${i}` }]) : undefined,
+      text: `❓ ${c.question}${notes.length ? `\n\n${notes.join('\n\n')}` : ''}`,
+      keyboard: choices.length ? choices.map(({ o, i }) => [{ text: o.slice(0, 60), data: `q:${row.generation}:${row.seq}:${i}` }]) : undefined,
       ref,
     };
   } else if (c.card === 'connect') {
     out = { text: `🔌 I need access to **${c.toolkitName}**: ${c.reason}\nOpen the web app to connect it.`, ref };
   }
-  if (!out || !reserve(userId, row)) return;
+  if (!out || !(await reserve(userId, row))) return;
   const o = out;
   void inOrder(userId, () => send(userId, o));
 }
@@ -532,11 +530,15 @@ function hardSplit(s: string, max: number): string[] {
 
 let started = false;
 /** Start polling for every connected user and mirror Bot replies to Telegram. */
-export function initTelegram() {
+export async function initTelegram() {
   if (started) return;
   started = true;
-  hub.observe(onEvent);
-  const rows = db.prepare('SELECT user_id FROM telegram_links').all() as any[];
+  // Events are handled one at a time, in order (a reply's rows must reach Telegram in sequence).
+  let handling: Promise<void> = Promise.resolve();
+  hub.observe((userId, ev) => {
+    handling = handling.then(() => onEvent(userId, ev)).catch((e) => console.warn('[telegram] event failed:', e?.message ?? e));
+  });
+  const rows = await db.prepare('SELECT user_id FROM telegram_links').all() as any[];
   for (const r of rows) startPolling(r.user_id);
   if (rows.length) console.log(`[telegram] polling for ${rows.length} user(s)`);
 }
@@ -546,7 +548,7 @@ export function initTelegram() {
 export const telegramApi = new Hono<AuthVars>();
 telegramApi.use('*', requireUser);
 
-telegramApi.get('/', (c) => c.json(viewOf(c.get('user').id)));
+telegramApi.get('/', async (c) => c.json(await viewOf(c.get('user').id)));
 
 /** Save a bot token (checked with getMe) and start a link code for the user's own chat. */
 telegramApi.put('/', async (c) => {
@@ -562,39 +564,39 @@ telegramApi.put('/', async (c) => {
     return c.json({ error: err.code === 401 || err.code === 404 ? 'Telegram didn’t accept that token. Copy it again from @BotFather.' : 'Couldn’t reach Telegram. Try again.' }, 400);
   }
   if (!me?.is_bot || !me.username) return c.json({ error: 'That token isn’t for a bot.' }, 400);
-  const other = db.prepare('SELECT user_id FROM telegram_links WHERE bot_tg_id=? AND user_id<>?').get(me.id, userId);
+  const other = await db.prepare('SELECT user_id FROM telegram_links WHERE bot_tg_id=? AND user_id<>?').get(me.id, userId);
   if (other) return c.json({ error: 'That bot is already connected to another account here. Make a new bot with @BotFather.' }, 400);
   // getUpdates doesn't work while a webhook is set.
   await tg(token, 'deleteWebhook', { drop_pending_updates: false }).catch(() => {});
-  const cur = db.prepare('SELECT bot_tg_id FROM telegram_links WHERE user_id=?').get(userId) as any;
+  const cur = await db.prepare('SELECT bot_tg_id FROM telegram_links WHERE user_id=?').get(userId) as any;
   const sameBot = cur?.bot_tg_id === me.id;
-  db.prepare(`INSERT INTO telegram_links(user_id,token_enc,bot_tg_id,bot_username,chat_id,chat_name,link_code,link_expires,update_offset,created_at,updated_at)
+  await db.prepare(`INSERT INTO telegram_links(user_id,token_enc,bot_tg_id,bot_username,chat_id,chat_name,link_code,link_expires,update_offset,created_at,updated_at)
     VALUES (?,?,?,?,NULL,NULL,?,?,0,?,?)
     ON CONFLICT(user_id) DO UPDATE SET token_enc=excluded.token_enc, bot_tg_id=excluded.bot_tg_id, bot_username=excluded.bot_username,
       chat_id=CASE WHEN ? THEN telegram_links.chat_id ELSE NULL END, chat_name=CASE WHEN ? THEN telegram_links.chat_name ELSE NULL END,
       link_code=excluded.link_code, link_expires=excluded.link_expires,
       update_offset=CASE WHEN ? THEN telegram_links.update_offset ELSE 0 END, updated_at=excluded.updated_at`)
-    .run(userId, encryptKey(token), me.id, me.username, newLinkCode(), now() + LINK_TTL_MS, now(), now(), sameBot ? 1 : 0, sameBot ? 1 : 0, sameBot ? 1 : 0);
-  if (!sameBot) db.prepare('DELETE FROM telegram_sent WHERE user_id=?').run(userId);
+        .run(userId, encryptKey(token), me.id, me.username, newLinkCode(), now() + LINK_TTL_MS, now(), now(), sameBot ? 1 : 0, sameBot ? 1 : 0, sameBot ? 1 : 0);
+  if (!sameBot) await db.prepare('DELETE FROM telegram_sent WHERE user_id=?').run(userId);
   if (started) startPolling(userId);
-  return c.json(viewOf(userId));
+  return c.json(await viewOf(userId));
 });
 
 /** A fresh link code (to link a different Telegram account, or after the last one expired). */
-telegramApi.post('/link', (c) => {
+telegramApi.post('/link', async (c) => {
   const userId = c.get('user').id;
-  const n = db.prepare('UPDATE telegram_links SET link_code=?, link_expires=?, updated_at=? WHERE user_id=?').run(newLinkCode(), now() + LINK_TTL_MS, now(), userId).changes;
+  const n = (await db.prepare('UPDATE telegram_links SET link_code=?, link_expires=?, updated_at=? WHERE user_id=?').run(newLinkCode(), now() + LINK_TTL_MS, now(), userId)).changes;
   if (!n) return c.json({ error: 'Connect a bot first.' }, 400);
   if (started && !pollers.has(userId)) startPolling(userId);
-  return c.json(viewOf(userId));
+  return c.json(await viewOf(userId));
 });
 
 /** Stop Telegram: forget the token and the linked chat. */
-telegramApi.delete('/', (c) => {
+telegramApi.delete('/', async (c) => {
   const userId = c.get('user').id;
   stopPolling(userId);
   stopTyping(userId);
-  db.prepare('DELETE FROM telegram_links WHERE user_id=?').run(userId);
-  db.prepare('DELETE FROM telegram_sent WHERE user_id=?').run(userId);
-  return c.json(viewOf(userId));
+  await db.prepare('DELETE FROM telegram_links WHERE user_id=?').run(userId);
+  await db.prepare('DELETE FROM telegram_sent WHERE user_id=?').run(userId);
+  return c.json(await viewOf(userId));
 });

@@ -8,7 +8,9 @@
     "start": "node --env-file=../.env dist/index.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test test/telegram.test.ts"
+    "db:import-sqlite": "tsx --env-file=../.env scripts/import-sqlite.ts",
+    "db:migrate-to-supabase": "tsx --env-file=../.env scripts/migrate-to-supabase.ts",
+    "test": "node --import tsx --test test/telegram.test.ts test/telegram-guard.test.ts test/multitask.test.ts test/bot-message.test.ts test/app-permissions.test.ts test/smarter-bots.test.ts test/builtin-access.test.ts test/handoffs.test.ts test/privacy-links.test.ts test/supabase-auth.test.ts test/computer-host.test.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
@@ -20,11 +22,15 @@
   "dependencies": {
     "@composio/core": "^0.28.0",
     "@composio/openai": "^0.13.0",
+    "@electric-sql/pglite": "^0.6.3",
     "@hono/node-server": "^2.1.6",
+    "@supabase/supabase-js": "^2.120.0",
     "better-sqlite3": "^13.0.3",
     "croner": "^11.0.0",
     "hono": "^4.13.17",
+    "jose": "^6.3.1",
     "openai": "^7.53.0",
+    "postgres": "^4.3.0",
     "ws": "^8.22.2",
     "zod": "^4.6.7"
   }

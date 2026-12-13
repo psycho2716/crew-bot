@@ -44,12 +44,12 @@ export const viewerCount = (userId: string) => viewers.get(userId) ?? 0;
 export interface IdleDeps {
   now(): number;
   /** Computers we might suspend. */
-  computers(): { userId: string; status: string }[];
+  computers(): { userId: string; status: string }[] | Promise<{ userId: string; status: string }[]>;
   /** Is any bot of this user mid-turn (queued or running)? */
-  anyTurnRunning(userId: string): boolean;
+  anyTurnRunning(userId: string): boolean | Promise<boolean>;
   viewers(userId: string): number;
   /** Latest activity timestamp from storage (bot rows, computer status changes). */
-  lastActivity(userId: string): number;
+  lastActivity(userId: string): number | Promise<number>;
   suspend(userId: string): Promise<void>;
   log(msg: string): void;
 }
@@ -62,24 +62,24 @@ export function createIdleWatcher(deps: IdleDeps, opts: { idleMs: number; dryRun
   const announced = new Set<string>();
   const inFlight = new Set<string>();
 
-  function decide(userId: string): IdleDecision {
-    const turns = deps.anyTurnRunning(userId);
+  async function decide(userId: string): Promise<IdleDecision> {
+    const turns = await deps.anyTurnRunning(userId);
     const v = deps.viewers(userId);
     if (turns || v > 0) {
       busyAt.set(userId, deps.now());
       announced.delete(userId);
       return { action: 'busy', reason: turns ? 'turn running' : `${v} viewer(s)` };
     }
-    const last = Math.max(busyAt.get(userId) ?? startedAt, lastBusy.get(userId) ?? 0, deps.lastActivity(userId));
+    const last = Math.max(busyAt.get(userId) ?? startedAt, lastBusy.get(userId) ?? 0, await deps.lastActivity(userId));
     const idleMs = deps.now() - last;
     return idleMs >= opts.idleMs ? { action: 'suspend', idleMs } : { action: 'wait', idleMs };
   }
 
   async function sweep(): Promise<Record<string, IdleDecision>> {
     const out: Record<string, IdleDecision> = {};
-    for (const c of deps.computers()) {
+    for (const c of (await deps.computers())) {
       if (c.status !== 'running' || inFlight.has(c.userId)) continue;
-      const d = decide(c.userId);
+      const d = await decide(c.userId);
       out[c.userId] = d;
       if (d.action !== 'suspend') continue;
       const mins = Math.round(d.idleMs / 6000) / 10;
@@ -111,12 +111,12 @@ export function startIdleWatcher() {
   const watcher = createIdleWatcher(
     {
       now: dbNow,
-      computers: () => (db.prepare("SELECT user_id, status FROM computers WHERE orgo_id IS NOT NULL").all() as any[]).map((r) => ({ userId: r.user_id, status: r.status })),
-      anyTurnRunning: (userId) => (db.prepare('SELECT id FROM bots WHERE user_id=?').all(userId) as any[]).some((b) => isBotBusy(b.id) || getLive(b.id).isRunning),
+      computers: async () => (await db.prepare("SELECT user_id, status FROM computers WHERE orgo_id IS NOT NULL").all() as any[]).map((r) => ({ userId: r.user_id, status: r.status })),
+      anyTurnRunning: async (userId) => (await db.prepare('SELECT id FROM bots WHERE user_id=?').all(userId) as any[]).some((b) => isBotBusy(b.id) || getLive(b.id).isRunning),
       viewers: viewerCount,
-      lastActivity: (userId) => {
-        const b = db.prepare('SELECT MAX(updated_at) t FROM bots WHERE user_id=?').get(userId) as any;
-        const c = db.prepare('SELECT updated_at t FROM computers WHERE user_id=?').get(userId) as any;
+      lastActivity: async (userId) => {
+        const b = await db.prepare('SELECT MAX(updated_at) t FROM bots WHERE user_id=?').get(userId) as any;
+        const c = await db.prepare('SELECT updated_at t FROM computers WHERE user_id=?').get(userId) as any;
         return Math.max(b?.t ?? 0, c?.t ?? 0);
       },
       suspend: (userId) => suspendComputer(userId, 'idle'),

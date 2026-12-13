@@ -114,9 +114,9 @@ export async function callPlaywright(ctx: Ctx, computerId: string, screenId: str
 
 /** Run one Playwright MCP tool for a Bot, on its screen, and turn the reply into a tool result. */
 export async function runPlaywright(ctx: Ctx, name: string, rawArgs: Record<string, unknown>) {
-  const secrets = secretValues(ctx.userId, ctx.botId);
+  const secrets = await secretValues(ctx.userId, ctx.botId);
   const { args } = fillSecretsDeep(rawArgs, secrets);
-  const logins = loginValues(ctx.userId, ctx.botId);
+  const logins = await loginValues(ctx.userId, ctx.botId);
   const hide = (s: string) => maskSecrets(maskSecrets(s, secrets), logins);
   let reply: any;
   try {

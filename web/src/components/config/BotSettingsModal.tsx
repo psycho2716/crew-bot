@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AvatarColor, AvatarShape, Bot, Memory, Routine, Skill } from '@shared/types';
-import { BotAvatar, BotAvatarFor, PICKER_SHAPES } from '../../avatar/BotAvatar';
+import { BotAvatar, BotAvatarFor, GroupAvatar, PICKER_SHAPES } from '../../avatar/BotAvatar';
 import { CostumeAvatar, HALLOWEEN_COSTUMES, costumeFor, useCostumePicks, useDressedUp } from '../../avatar/CostumeAvatar';
 import { COLOR_ORDER, botVars, palette } from '../../lib/colors';
 import { configApi, type BotSettingsBundle } from '../../lib/configApi';
@@ -91,10 +91,22 @@ export function BotSettingsModal() {
 type Draft = Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'mode'>;
 const draftOf = (b: Bot): Draft => ({ name: b.name, label: b.label, description: b.description, instructions: b.instructions, avatarShape: b.avatarShape, avatarColor: b.avatarColor, effort: b.effort, mode: b.mode });
 
+/** Keep fields the response omitted (an older server leaves `multitask` off the payload). */
+function mergeBot(next: Bot) {
+  useStore.setState((s) => ({
+    bots: s.bots.map((b) => (b.id === next.id ? { ...b, ...next, multitask: typeof next.multitask === 'boolean' ? next.multitask : !!b.multitask } : b)),
+  }));
+}
+
+function setMultitask(id: string, multitask: boolean) {
+  useStore.setState((s) => ({ bots: s.bots.map((b) => (b.id === id ? { ...b, multitask } : b)) }));
+}
+
 function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(bot));
   const [picker, setPicker] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const [note, setNote] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   useEffect(() => { setDraft(draftOf(bot)); }, [bot.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -112,7 +124,7 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
       const patch: Partial<Draft> = {};
       for (const k of changed) (patch as Record<string, unknown>)[k] = k === 'name' ? draft.name.trim() : draft[k];
       const { bot: next } = await configApi.updateBot(bot.id, patch);
-      useStore.setState((s) => ({ bots: s.bots.map((b) => (b.id === next.id ? next : b)) }));
+      mergeBot(next);
       flash('Saved');
     } catch (e) {
       flash((e as Error).message, 'error');
@@ -123,22 +135,25 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
 
   const dressed = useDressedUp();
   const costumePick = useCostumePicks((s) => s.picks[bot.id]);
+  const room = bot.kind === 'room';
   return (
     <div className="cfg-page">
       <section className="cfg-section">
         <div className="cfg-look">
-          {dressed
-            ? <CostumeAvatar costume={costumeFor(bot.id, costumePick)} color={draft.avatarColor} size={72} />
-            : <BotAvatar shape={draft.avatarShape} color={draft.avatarColor} size={72} />}
+          {room
+            ? <GroupAvatar color={draft.avatarColor} size={72} title={draft.name} />
+            : dressed
+              ? <CostumeAvatar costume={costumeFor(bot.id, costumePick)} color={draft.avatarColor} size={72} />
+              : <BotAvatar shape={draft.avatarShape} color={draft.avatarColor} size={72} />}
           <div className="cfg-look__text">
             <div className="cfg-look__name">{draft.name || 'New Bot'}</div>
             <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => setPicker(!picker)} aria-expanded={picker}>
-              {picker ? 'Done' : 'Change look'}
+              {picker ? 'Done' : room ? 'Change color' : 'Change look'}
             </button>
           </div>
         </div>
-        {picker && <LookPicker shape={draft.avatarShape} color={draft.avatarColor} onShape={(s) => put('avatarShape', s)} onColor={(c) => put('avatarColor', c)} />}
-        {picker && dressed && <CostumePicker botId={bot.id} color={draft.avatarColor} />}
+        {picker && <LookPicker shape={draft.avatarShape} color={draft.avatarColor} onShape={(s) => put('avatarShape', s)} onColor={(c) => put('avatarColor', c)} hideShapes={room} />}
+        {picker && dressed && !room && <CostumePicker botId={bot.id} color={draft.avatarColor} />}
       </section>
 
       <section className="cfg-section cfg-grid">
@@ -163,6 +178,41 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
         <Field label="Used as">
           <Segmented label="Bot type" value={draft.mode} options={[{ value: 'personal', label: 'Personal assistant' }, { value: 'teammate', label: 'Teammate' }]} onChange={(v) => put('mode', v)} />
         </Field>
+        {bot.kind !== 'room' && (
+          <div className="cfg-row">
+            <div className="cfg-row__text">
+              <div className="cfg-row__title">Multitask messages</div>
+              <div className="cfg-row__sub">While this Bot is working, new messages from you start as parallel helpers (up to 4) instead of waiting in line. Each helper reports back here when done.</div>
+            </div>
+            <Switch
+              label="Multitask messages"
+              disabled={toggling}
+              on={!!bot.multitask}
+              onChange={(turnOn) => void (async () => {
+                const prev = !!bot.multitask;
+                setToggling(true);
+                setMultitask(bot.id, turnOn);
+                try {
+                  const { bot: next } = await configApi.updateBot(bot.id, { multitask: turnOn });
+                  // The switch follows the saved bot. A response that omits the field did not persist it.
+                  if (typeof next.multitask !== 'boolean') {
+                    setMultitask(bot.id, prev);
+                    flash('Couldn’t save multitask', 'error');
+                    return;
+                  }
+                  mergeBot(next);
+                  if (next.multitask !== turnOn) flash('Couldn’t save multitask', 'error');
+                  else flash(next.multitask ? 'Multitask on' : 'Multitask off');
+                } catch (e) {
+                  setMultitask(bot.id, prev);
+                  flash((e as Error).message, 'error');
+                } finally {
+                  setToggling(false);
+                }
+              })()}
+            />
+          </div>
+        )}
       </section>
 
       <div className={`cfg-savebar${dirty ? ' is-dirty' : ''}`}>
@@ -291,21 +341,23 @@ function CostumePicker({ botId, color }: { botId: string; color: AvatarColor }) 
   );
 }
 
-function LookPicker({ shape, color, onShape, onColor }: { shape: AvatarShape; color: AvatarColor; onShape: (s: AvatarShape) => void; onColor: (c: AvatarColor) => void }) {
+function LookPicker({ shape, color, onShape, onColor, hideShapes }: { shape: AvatarShape; color: AvatarColor; onShape: (s: AvatarShape) => void; onColor: (c: AvatarColor) => void; hideShapes?: boolean }) {
   return (
     <div className="cfg-picker">
-      <div className="shape-grid" role="radiogroup" aria-label="Character shape">
-        {SHAPE_ROWS.map((row, i) => (
-          <div key={i} className="shape-grid__row">
-            {row.map((s) => (
-              <button key={s} type="button" role="radio" aria-checked={shape === s} aria-label={s} className="shape-cell" onClick={() => onShape(s)}>
-                <BotAvatar shape={s} color={color} size={34} ring={shape === s} />
-              </button>
-            ))}
-          </div>
-        ))}
-      </div>
-      <div className="swatches" role="radiogroup" aria-label="Character color">
+      {!hideShapes && (
+        <div className="shape-grid" role="radiogroup" aria-label="Character shape">
+          {SHAPE_ROWS.map((row, i) => (
+            <div key={i} className="shape-grid__row">
+              {row.map((s) => (
+                <button key={s} type="button" role="radio" aria-checked={shape === s} aria-label={s} className="shape-cell" onClick={() => onShape(s)}>
+                  <BotAvatar shape={s} color={color} size={34} ring={shape === s} />
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="swatches" role="radiogroup" aria-label={hideShapes ? 'Group color' : 'Character color'}>
         <div className="swatches__row">
           {COLOR_ORDER.map((c) => (
             <button key={c} type="button" role="radio" aria-checked={color === c} aria-label={c} className="swatch-cell" onClick={() => onColor(c)}>
@@ -344,13 +396,15 @@ function SkillsTab({ bot, skills, onChange }: { bot: Bot; skills: Skill[] | unde
             <div key={s.id} className="cfg-item">
               <span className="cfg-item__icon"><Glyph name="spark" size={14} /></span>
               <div className="cfg-item__text">
-                <div className="cfg-item__title">{s.name}</div>
+                <div className="cfg-item__title">{s.name}{s.builtin && <span className="cfg-item__tag" title="Built into the app: every Bot has it">Built-in</span>}</div>
                 <div className="cfg-item__sub">{s.description || s.body.split('\n')[0]}</div>
               </div>
-              <div className="cfg-item__actions">
-                <button type="button" className="cfg-icon-btn" onClick={() => setEditing(s.id)} aria-label={`Edit ${s.name}`} title="Edit"><Icon name="edit" size={14} /></button>
-                <ConfirmButton className="cfg-icon-btn" title="Delete" onConfirm={async () => { await configApi.deleteSkill(s.id); onChange(); }}><Glyph name="trash" size={14} /></ConfirmButton>
-              </div>
+              {!s.builtin && (
+                <div className="cfg-item__actions">
+                  <button type="button" className="cfg-icon-btn" onClick={() => setEditing(s.id)} aria-label={`Edit ${s.name}`} title="Edit"><Icon name="edit" size={14} /></button>
+                  <ConfirmButton className="cfg-icon-btn" title="Delete" onConfirm={async () => { await configApi.deleteSkill(s.id); onChange(); }}><Glyph name="trash" size={14} /></ConfirmButton>
+                </div>
+              )}
             </div>
           ))}
         </div>

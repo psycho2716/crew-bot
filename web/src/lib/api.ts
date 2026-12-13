@@ -25,10 +25,17 @@ export interface AppAccount { id: string; toolkit: string; status: string; label
 export interface AppsResponse { apps: Toolkit[]; connected: string[]; accounts?: AppAccount[]; categories: string[]; total: number }
 export interface BotAppAccounts { apps: { toolkit: string; accountId: string; own: boolean; accounts: AppAccount[] }[] }
 
+export interface SupabaseConfig { url: string; anonKey: string }
+
 export interface RoomMember { id: string; name: string; label: string; avatarShape: string; avatarColor: string }
 
 export const api = {
-  me: () => req<{ user: User | null; devLogin: boolean }>('GET', '/auth/me'),
+  me: () => req<{ user: User | null; devLogin: boolean; supabase: SupabaseConfig | null }>('GET', '/auth/me'),
+  /** Trade a Supabase access token for the app's session cookie. */
+  supabaseSignIn: async (accessToken: string) => {
+    const res = await fetch('/api/auth/supabase', { method: 'POST', credentials: 'include', headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.statusText);
+  },
   devLogin: (email: string, name?: string) => req<{ ok: true }>('POST', '/auth/dev', { email, name }),
   logout: () => req<{ ok: true }>('POST', '/auth/logout'),
 
@@ -79,7 +86,8 @@ export const api = {
 
   roomMembers: (id: string) => req<{ members: RoomMember[] }>('GET', `/rooms/${id}/members`),
   setRoomMembers: (id: string, botIds: string[]) => req<{ ok: true; members: string[] }>('PUT', `/rooms/${id}/members`, { botIds }),
-  createRoom: (name: string, botIds: string[]) => req<{ id: string }>('POST', '/rooms', { name, botIds }),
+  createRoom: (name: string, botIds: string[], department?: string | null) => req<{ id: string }>('POST', '/rooms', { name, botIds, ...(department !== undefined ? { department } : {}) }),
+  renameDepartment: (from: string, to: string | null) => req<{ ok: true }>('POST', '/departments/rename', { from, to }),
 };
 
 let connectPopup: Window | null = null;

@@ -1,0 +1,159 @@
+# Crewbot project memory
+
+The working notes for this project: what it is, how it's run, the rules the owner set, what's done, what's in progress and what's next. Read this before starting work, and update it when something important changes (a decision, a finished phase, a new rule).
+
+Last updated: 2026-12-13 (Supabase Singapore project set up; Computer Host (phase 4) built and checked end to end; new logo on the sign-in page).
+
+## What Crewbot is
+
+A web app where a user runs a team of AI "Bots" (assistants with their own chat, memory, skills, routines, connected apps and a computer to work on). One Bot is the primary one, the **Chief of Staff** (`is_primary`; called Jared in the owner's account). Bots can message each other, work in group chats, start temporary helpers, and use Composio apps (Google Drive, Gmail and others).
+
+## Repository layout and stack
+
+- `server/`: Hono API on Node (runs with `tsx`), the agent loop, routines, Telegram, the screen relay (VNC), Bot computers. Port 8787.
+- `web/`: React + Vite UI. Port 5173. The web typecheck also covers server files it imports.
+- `docker/desktop/`: the image for local Bot computers (Ubuntu desktop with Chrome, Playwright MCP). `playwright.sh` is also copied into the Railway image (the server installs it into Bot computers).
+- Branding: the logo is `assets/icon.svg` (pink-orange face); `web/public/logo.svg` and `favicon.svg` are copies, and the desktop icons in `apps/desktop/build` and `static` are drawn from it.
+- `apps/desktop/`: the Windows desktop app (Electron + electron-builder). Its own `package.json` and `node_modules`, not an npm workspace.
+- `docs/`: `ARCHITECTURE.md`, `ARCHITECTURE-24-7.md` (the agreed hosting plan), `DEPLOY.md` (step-by-step deploy guide), `PLATFORMS-PLAN.md` (superseded, kept for reference).
+- Root `Dockerfile`, `.dockerignore`, `railway.toml`: the Railway image (API and web app on one port).
+- `data/`: local data. `teammates.db` is the old SQLite database (kept as a backup); `pg/` is the new embedded Postgres; `attachments/` holds uploaded files.
+- `.claude/launch.json`: dev servers named `server` and `web`.
+
+Key server files:
+- `server/src/db.ts`: database layer (Postgres; see "Phase 1" below).
+- `server/migrations/`: numbered SQL schema files, applied once each at startup.
+- `server/src/agent/loop.ts`: the agent loop (`runTurn`, per-Bot queue, triggers: user, routine, bot, system, lesson, resume).
+- `server/src/agent/tools.ts`: Bot tools and the allow/ask/block policy (`policyFor`).
+- `server/src/agent/prompt.ts`: the system prompt, including the reply style section.
+- `server/src/computer.ts`, `server/src/orgo.ts`, `server/src/box/docker.ts`: Bot computers (Orgo cloud or local Docker).
+
+## How to run and check
+
+- Dev: `npm run dev` in `server` and in `web`, or the `server` and `web` entries in `.claude/launch.json`.
+- Server tests: `npm test` in `server` (88 tests, all pass on 2026-12-13; under heavy load a few files can time out, rerun before assuming a failure). Tests use `DATABASE_URL=memory://`. `server/test/supabase-auth.test.ts` covers Supabase sign-in and the desktop sign-in flow.
+- Typecheck: `npx tsc -p tsconfig.json --noEmit` in `server` and in `web`. `server/tsconfig.test.json` also checks the test files (3 old errors there are known and harmless: `.ts` import paths and two lines in `bot-message.test.ts`/`telegram.test.ts`).
+- Local test account (dev sign-in): `tester@example.test`, with Bots Quinn (primary) and Bee.
+- Desktop app: `npm start` in `apps/desktop` runs it from source against `http://localhost:8787`. `npm run dist` builds `release/Crewbot-Setup-<version>.exe`; set `CREWBOT_SERVER_URL` to bake in the Railway URL. Keep `ELECTRON_CACHE` and `ELECTRON_BUILDER_CACHE` on D: (C: is nearly full).
+- Docker image check: `docker build -t crewbot .` at the repo root, then run it with `DATABASE_URL=memory://` and open `/api/health`. Remove the image afterwards to free C:.
+
+## Rules from the owner
+
+- **Commit or push only when asked.** Nothing from the recent work is committed yet (about 120 changed or new files in the working tree).
+- **Ask before spending real model credits** or using the owner's accounts.
+- **Ask before** deploying to Railway, recreating the Supabase project, writing data into Supabase (the migration run, test uploads), or changing Supabase dashboard or Auth settings.
+- **Never expose secrets**: Telegram token, API keys, passwords, Supabase keys. Supabase keys are typed into `.env` through `server/scripts/set-supabase-env.ps1`, never pasted in chat.
+- **Leave `server/src/providers/adapt.ts` and `web/src/components/cards/Cards.tsx` as they are.**
+- **The auto-saved `SECRET`, `SECRET_2`… vault entries holding Google Drive IDs are intentional.** The owner uses them. Never delete vault entries without asking, and back up before any deletion.
+- Auto's "Powerful" model stays Mistral Large 1T.
+- Other sessions sometimes edit this same folder (for example `web/src/components/BotThreadView.tsx`, mentions, `server/test/link-*`). Don't revert or commit their files.
+
+## Done (uncommitted)
+
+1. **Smarter Bots on cheap models**, with an eval (`server/eval/`).
+2. **Built-in Obsidian skill and memory** for every Bot (`server/src/agent/builtin-skills.ts`); Settings shows it as "Built-in".
+3. **`app_control` tool for the Chief of Staff** (`server/src/agent/app-control.ts`): read and change app settings and Bots; risky actions ask first.
+4. **Status questions go to the owning Bot**: `ask_user` refuses to ask the user about another Bot's work (habit 7 in the prompt).
+5. **Reply style like Grok Bot's Bots**: a short "on it" line, then one to three short plain paragraphs; no headings, tables or emoji checks.
+6. **Storage fix for Bot computers**: Chrome's on-device AI model download is blocked and caches are capped (`server/src/computer.ts`). Docker images and build cache were pruned (54 GB). Still to do by the owner: shrink the Docker virtual disk with `wsl --shutdown` then `Optimize-VHD ...docker_data.vhdx -Mode Full` in an admin PowerShell.
+7. **Handoffs** (`server/src/agent/handoffs.ts`): when a Bot hands work to another Bot, the answer comes back automatically, and a failed task reports back instead of leaving the Chief of Staff waiting.
+8. **In-app file viewer** (`web/src/components/FileViewer.tsx`): images, PDF, Word (.docx via `docx-preview`), video, audio, text. HTML is shown as text, never run.
+9. **Departments** (`web/src/components/Departments.tsx`): group Bots and group chats under folding sidebar headings; a department can start a group chat with its Bots.
+10. **Privacy filter no longer breaks links** (`server/src/privacy-detect.ts`, `server/src/privacy.ts`): nothing inside a URL is hidden; real keys and card numbers still are.
+
+## The 24/7 plan (agreed)
+
+Full plan: `docs/ARCHITECTURE-24-7.md`. Decisions made:
+
+1. **Region: Singapore** for both Supabase (`ap-southeast-1`) and Railway. The first Supabase project was made in Sydney by mistake; on 2026-12-13 the owner chose to **recreate it in Singapore** and created it (pooler host `aws-1-ap-southeast-1`); its keys are in the root `.env`. On 2026-12-13 the schema (001, 003, 004) was applied: 39 tables, RLS on for all, no policies, 0 users. The private `attachments` bucket was created. The anon key reads nothing; JWKS has 1 key. The Supabase connector in Claude sees a different organization ("CAPSTONE", no projects), so don't create projects through it. The Sydney project is left alone; deleting it is the owner's call.
+2. **Sign-in: Google and 6-digit email codes** (Supabase Auth). A custom SMTP sender is needed before launch.
+3. **Existing data is migrated** to Supabase.
+4. **Desktop app: Windows first** (Electron), macOS and Linux later.
+5. **Desktop app before the mobile app** (Capacitor).
+
+Shape: the server runs on Railway (one instance, always on); Supabase provides Postgres, Auth and Storage. Bot computers are Orgo (cloud) or local Docker on the PC running the desktop app, which connects out to the server over WebSocket. The mobile app can't host computers; it uses Orgo and the desktop's computers while the desktop app is online.
+
+Phases:
+- 0: projects created, connection soak test from Railway to the Supabase pooler.
+- 1: data layer on Postgres. **Done.**
+- 2: Supabase Auth and Storage, row-level security locked. **Done (code). Google sign-in still needs turning on in the Supabase dashboard.**
+- 3: Railway deploy, migrate real data. **Ready; waiting on the owner's region decision and go-ahead.** Steps in `docs/DEPLOY.md`.
+- 4: Electron desktop app with the Computer Host. **Done** (not yet released): tray, start with Windows, browser sign-in, updates, installer, and Local Docker computers run on the PC by the desktop app.
+- 5: Capacitor mobile app with push.
+- 6: store releases, monitoring.
+
+## Phase 1 status (completed 2026-12-13)
+
+Done:
+- `server/src/db.ts` is a Postgres layer with the old API made async (`db.prepare(sql).get/all/run`, `db.exec`, `db.transaction(async () => …)`). `?` placeholders are numbered automatically. Errors include the failing SQL (never the values).
+- Connection choice: `DATABASE_URL` set to a `postgres://` URL uses the `postgres` driver; unset uses embedded PGlite in `data/pg`; `memory://` is a throwaway database for tests.
+- **The Supabase connection string is stored as `SUPABASE_DB_URL`, not `DATABASE_URL`**, so local dev never connects to Supabase by accident. On Railway, set `DATABASE_URL` from it.
+- Schema: `server/migrations/001_initial.sql` (36 tables), generated from the SQLite schema. All `CREATE TABLE`/`ALTER TABLE`/`PRAGMA` code was removed from the modules.
+- About 1,000 database calls now `await`; 282 functions became async (a ts-morph codemod plus hand fixes for `.map`/`.filter` callbacks, hooks and tests).
+- SQLite-only SQL rewritten: `INSERT OR REPLACE/IGNORE` → `ON CONFLICT`, `IS ?` → `IS NOT DISTINCT FROM ?`, `json_extract` → `->>`, `date(...,'unixepoch')` → `to_char(to_timestamp(...))`, voice search `LIKE` → `ILIKE`, a `GROUP BY` fix.
+- `appendRow` and `updateRow` (`server/src/store.ts`) are single atomic statements, so concurrent writes on Supabase can't collide. Streaming deltas and Telegram events are written one at a time, in order.
+- `process.on('unhandledRejection')` logs instead of crashing the server.
+- **SQLite import**: `server/src/import-sqlite.ts`. It runs automatically on the first start of an empty embedded database next to `data/teammates.db`. For Supabase it runs by hand with `npm run db:import-sqlite` (with `DATABASE_URL` set). A dry run on a copy of the real database copied all 9,621 rows, none skipped.
+- All 75 server tests pass; server and web typechecks are clean.
+- Supabase keys are now saved in `.env` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL`).
+- **Dev server restarted on Postgres (port 8787). Automatic SQLite import confirmed — data present (Quinn, Bee, messages, attachments, departments).**
+- **All API endpoints verified: /api/bots (2 bots), /api/tasks, /api/computer, /api/bots/:id/rows (chat history with messages, tool calls, voice events, attachments), /api/bots/:id/routines.**
+- Latency test from this PC to the Supabase pooler: avg 169 ms, P99 172 ms; soak 30 s with 10 concurrent: 49 QPS, 0 errors. **The project is in Sydney (ap-southeast-2), not the agreed Singapore, so these numbers don't stand for the planned setup.** Script: `server/scripts/latency-test.ts`.
+
+Not done yet:
+- Latency and soak test from Railway to the Supabase session pooler.
+- Backup of the pre-codemod server code: `C:\Users\Eric\AppData\Local\Temp\claude\s\431829614687\scratchpad\backup-pre-codemod` (temporary folder; may be cleared).
+
+## Deploy readiness (2026-12-13)
+
+The other agent's phase 2 work was reviewed and fixed. What exists now:
+
+Sign-in (Supabase Auth):
+- The web sign-in page shows "Sign in with Google" and "Email me a code" (6-digit code) when the server has `SUPABASE_URL` and `SUPABASE_ANON_KEY`. The dev sign-in form only works on localhost.
+- The browser proves identity with Supabase, then posts the access token to `POST /api/auth/supabase`. The server checks it against `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (issuer, audience `authenticated`, no anonymous users, no password sign-in) and sets the normal Crewbot session cookie. Files: `server/src/lib/supabase-auth.ts`, `server/src/accounts.ts`, `web/src/lib/supabase.ts`, `web/src/components/SignIn.tsx`.
+- Accounts are linked by `users.supabase_uid` (migration 003), or else by email. User ids never change, so migrated data stays with its owner. New accounts need `ALLOWED_EMAILS` (or a localhost server), as before.
+
+Desktop sign-in (Google refuses sign-in inside app windows):
+- The app calls `POST /api/auth/desktop/start`, opens the browser at `APP_URL/?desktop=<code>`, the user approves in a dialog (`DesktopApproveModal`), and the app polls `POST /api/auth/desktop/claim` for the session cookie. Codes last 10 minutes and work once. Files: `server/src/desktop-auth.ts`, migration 004 (`desktop_logins`), `web/src/lib/desktop.ts`.
+
+Data and files:
+- Migrations run from `server/src/db-drivers.ts`. On a Postgres server, every table gets row-level security turned on with no policies (only the server can read data). The broken migration 002 was deleted; old databases still list it in `schema_migrations`, which is harmless.
+- Attachments follow the database: on Supabase Postgres with the service key they go to the private `attachments` bucket; otherwise to `data/attachments`. Deleting a Bot deletes its files.
+- `npm run db:migrate-to-supabase -w server -- --dry-run` (read only) then `-- --replace` copies `data/pg` (the newest data) into `SUPABASE_DB_URL` and uploads `data/attachments`. The dry run found 9,551 rows in 30 tables and 25 files. A rehearsal into a throwaway database matched every table's row count. **Not run against Supabase yet**: it needs the owner's yes, and the local server must be stopped first.
+- `DATABASE_URL` was removed (commented out) from the root `.env` and `server/.env`, so local dev uses the embedded database again.
+
+Hosting:
+- The root `Dockerfile` builds web and server and runs `node server/dist/index.js` on port 8080. A test build ran and served `/api/health` and the web app. `railway.toml` sets one replica and the health check. `GET /api/health` checks the database.
+- Railway needs the same `SESSION_SECRET` as local, or the migrated vault secrets and provider keys can't be decrypted.
+
+Desktop app (`apps/desktop`):
+- Replaced the other agent's Electron Forge scaffold. The window loads the hosted web app; `static/setup.html` shows when the server can't be reached and lets the user change the address. Tray menu: open, start with Windows, keep running when closed, server address, check for updates, quit. One instance only. Links to other sites and app connections (OAuth) open in the system browser.
+- Updates come from GitHub Releases of `psycho2716/crew-bot` (`npm run release` with `GH_TOKEN`); the repo has no releases yet. The installer is unsigned (SmartScreen warns).
+- Checked: runs from source and packaged; dev sign-in, the offline page, Try again, saving a server address, and the full browser sign-in inside Electron (start, approve, claim, cookie set, signed in after reload; the system browser was stubbed) all work against the local server.
+- The other agent's Vite dev server for the old desktop renderer (port 5173, node process running `apps/desktop/node_modules/vite`) may still be running; its files were deleted. It is safe to stop.
+
+Still open:
+1. **Region**: done. The Singapore project is set up and empty. Data migration and the Railway deploy still need the owner's yes.
+2. Supabase dashboard: turn on Google (needs a Google Cloud OAuth client), set the Site URL and redirect URLs to the Railway URL, put `{{ .Token }}` in the Magic Link and Confirm signup emails, set up custom SMTP.
+3. Not tested for real: Google sign-in, sending an email code, and Storage uploads (each would use the owner's accounts).
+4. Then: migrate the data, deploy to Railway, build the installer with the Railway URL.
+5. Later: code signing; macOS/Linux desktop builds.
+
+## Computer Host (phase 4, built 2026-12-13)
+
+- Local Docker computers can run on the user's PC through the desktop app, so a server on Railway (no Docker) can still use them.
+- Server: `server/src/box/host.ts`. The desktop app connects to `wss://<server>/api/host/connect` with the session cookie (foreign `Origin` refused). Calls for a `docker:` computer go to its owner's connected desktop app, else the server's own Docker, else fail with "Your desktop app is offline". `LOCAL_DOCKER=0` turns off the server's own Docker (set it on Railway). VNC and file downloads use a second, one-time socket (`/api/host/stream/<token>`, 30 s, owner only). Download links are one-time tokens kept on the server. A newer desktop app for the same user takes over (old one closed with 4000), except that an app without Docker doesn't push out one with Docker unless the tray's "Host Bot computers on this PC instead" forces it (closed with 4009). Signing out in the window reconnects the host, so it never serves the old account. The desktop app only accepts sane image/resolution/RAM/CPU settings from the server.
+- The Docker code is `server/src/box/docker-core.ts` (`makeDocker(config)`, no server imports), shared by the server (`box/docker.ts`) and the desktop app (`apps/desktop/src/host.ts`, bundled by esbuild). The desktop app only runs the allow-listed methods and only on `docker:teammates-box-<its user>`. The installer ships `docker/desktop` as `resources/docker-desktop` for the first image build.
+- Tests: `server/test/computer-host.test.ts` (fake desktop app over real WebSockets: auth, isolation between users, disconnect, takeover, VNC and file streams).
+- Checked end to end on 2026-12-13 with a server on port 8797 (`server-no-docker` in `.claude/launch.json`: `LOCAL_DOCKER=0`, in-memory database) and the desktop app from source: switch to Local Docker, screen relay handshake, screenshot and Library download all went through the desktop app.
+- Settings → Computer explains where Local Docker runs (this PC through the desktop app, or the server).
+- The server's own Docker path (no desktop app; how the owner runs Crewbot locally) was rechecked after the refactor: screen relay, screenshot, one-time download. `server-own-docker` in `.claude/launch.json` runs that check setup on port 8797.
+- Avatars: pupils now show from 18 px (`PUPIL_MIN_SIZE` in `web/src/avatar/BotAvatar.tsx`, was 26), so the chat header pill (24 px) has them.
+
+## Things to know when working here
+
+- Editing files from the shell: Python heredoc scripts are the most reliable. Node scripts and template literals lost backslashes and regex escapes several times.
+- The prompt in `server/src/agent/prompt.ts` is a template literal: escape backticks inside it.
+- Drive C: is nearly full (a few GB free). Large downloads and Docker images go on D: where possible.
+- Postgres returns `bigint` and `numeric` as numbers here (parsers set in `db.ts`). Boolean-like columns stay 0/1 integers, as in SQLite.
+- Group chats are rows in `bots` with `kind='room'` and a JSON `members` column. Helpers are hidden Bots with `parent_bot_id`.

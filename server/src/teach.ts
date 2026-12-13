@@ -82,8 +82,8 @@ const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').
 export const teachApi = new Hono<AuthVars>();
 // Sign-in is checked per route: this app is mounted at /api, so a '*' middleware would also block /api/auth/*.
 
-const ownBot = (userId: string, id: string) => {
-  const b = getBotRow(id);
+const ownBot = async (userId: string, id: string) => {
+  const b = await getBotRow(id);
   return b && b.user_id === userId && b.kind !== 'room' ? b : null;
 };
 
@@ -91,15 +91,15 @@ const status = (l: Lesson | undefined) => l ? {
   active: true, name: l.name, startedAt: l.startedAt, frames: l.frames.length, notes: l.notes.length, error: l.error,
 } : { active: false };
 
-teachApi.get('/bots/:id/teach', requireUser, (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+teachApi.get('/bots/:id/teach', requireUser, async (c) => {
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   return c.json(status(lessons.get(b.id)));
 });
 
 teachApi.post('/bots/:id/teach/start', requireUser, async (c) => {
   const user = c.get('user');
-  const b = ownBot(user.id, c.req.param('id'));
+  const b = await ownBot(user.id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   const { name, when } = await c.req.json<{ name?: string; when?: string }>().catch(() => ({} as any));
   const title = clean(name, 80);
@@ -114,7 +114,7 @@ teachApi.post('/bots/:id/teach/start', requireUser, async (c) => {
 });
 
 teachApi.post('/bots/:id/teach/note', requireUser, async (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
   const l = b ? lessons.get(b.id) : undefined;
   if (!l) return c.json({ error: 'No lesson in progress' }, 404);
   const { text } = await c.req.json<{ text?: string }>().catch(() => ({} as any));
@@ -126,8 +126,8 @@ teachApi.post('/bots/:id/teach/note', requireUser, async (c) => {
   return c.json(status(l));
 });
 
-teachApi.post('/bots/:id/teach/cancel', requireUser, (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+teachApi.post('/bots/:id/teach/cancel', requireUser, async (c) => {
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   stop(b.id);
   lessons.delete(b.id);
@@ -135,7 +135,7 @@ teachApi.post('/bots/:id/teach/cancel', requireUser, (c) => {
 });
 
 teachApi.post('/bots/:id/teach/finish', requireUser, async (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
   const l = b ? lessons.get(b.id) : undefined;
   if (!b || !l) return c.json({ error: 'No lesson in progress' }, 404);
   const { when } = await c.req.json<{ when?: string }>().catch(() => ({} as any));
@@ -153,7 +153,7 @@ teachApi.post('/bots/:id/teach/finish', requireUser, async (c) => {
   ].sort((a, b) => a.at - b.at).map((x) => x.line).join('\n');
 
   const visible = `I showed you how to do “${l.name}” on your computer${whenText ? ` (use it ${whenText})` : ''}. Please learn it.`;
-  appendRow(b.id, 'message', { type: 'message', role: 'user', text: visible });
+  await appendRow(b.id, 'message', { type: 'message', role: 'user', text: visible });
   const instruction =
     `[Teach a task] The user just demonstrated a task on your computer so you can do it yourself from now on.\n` +
     `Task: ${l.name}\n${whenText ? `When to use it: ${whenText}\n` : ''}` +

@@ -90,12 +90,22 @@ function looksRandom(s: string): boolean {
   return h > 4;
 }
 
+/** Links in a message. Nothing inside a link is treated as private: IDs in Drive, Docs or Sheets links look random but aren't secrets. */
+const LINK = /\b(?:https?|ftp):\/\/[^\s<>"'`)\]]+|\bwww\.[^\s<>"'`)\]]+/gi;
+export function linkSpans(text: string): [number, number][] {
+  return [...text.matchAll(LINK)].map((m) => [m.index!, m.index! + m[0].length] as [number, number]);
+}
+
+/** Words that say the next long string is a file, folder or document ID, not a key ("folder id 1AbC…"). */
+const ID_CONTEXT = /\b(?:folder|file|doc|docs|document|sheet|sheets|spreadsheet|slides?|drive|form|id|ids|link)\b[^\n]{0,12}$/i;
+
 const up = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
 /** Find sensitive details in a message. */
 export function findSensitive(text: string): Sensitive[] {
   const out: Sensitive[] = [];
-  const taken: [number, number][] = [];
+  // Links count as already taken, so no rule below can cut into one.
+  const taken: [number, number][] = linkSpans(text);
   const add = (start: number, value: string, kind: SensitiveKind, name: string, label: string) => {
     const v = value.replace(/[\s.,]+$/, '');
     if (!v || (v.length < 4 && !['code', 'age', 'grade'].includes(kind))) return;
@@ -182,6 +192,10 @@ export function findSensitive(text: string): Sensitive[] {
     if (digits.length >= 10 && digits.length <= 14 && !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(m[0])) add(m.index!, m[0], 'phone', 'PHONE_NUMBER', 'phone number');
   });
 
-  each(/[A-Za-z0-9_\-+/=]{32,}/g, (m) => { if (looksRandom(m[0])) add(m.index!, m[0], 'token', 'SECRET', 'secret'); });
+  each(/[A-Za-z0-9_\-+/=]{32,}/g, (m) => {
+    if (!looksRandom(m[0])) return;
+    if (ID_CONTEXT.test(text.slice(Math.max(0, m.index! - 40), m.index!))) return; // a named file/folder ID
+    add(m.index!, m[0], 'token', 'SECRET', 'secret');
+  });
   return out;
 }

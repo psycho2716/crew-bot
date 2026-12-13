@@ -88,3 +88,34 @@
 .account.is-compact { flex: 0 0 auto; padding-right: 0; }
 .account.is-compact .account__btn { flex: 0 0 auto; padding: 4px; border-radius: var(--radius-full); }
 .account.is-compact .menu { width: 260px; }
+
+/* ---------- departments: collapsible groups of Bots and their group chats ---------- */
+.bot-row-wrap { position: relative; }
+.bot-row__more {
+  position: absolute; top: 50%; right: 8px; transform: translateY(-50%); display: none; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: var(--radius-full); background: var(--color-bg-pane); box-shadow: var(--color-border-secondary) 0 0 0 0.5px inset;
+}
+.bot-row-wrap:hover .bot-row__more, .bot-row__more[aria-expanded="true"], .bot-row__more:focus-visible { display: inline-flex; }
+.bot-row-wrap:hover .bot-row { padding-right: 40px; }
+@media (hover: none) { .bot-row__more { display: inline-flex; } .bot-row-wrap .bot-row { padding-right: 40px; } }
+.bot-row-wrap > .menu { top: calc(50% + 16px); }
+
+.dept { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.dept__head { position: relative; display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 4px 0 6px; border-radius: 8px; }
+.dept__head:hover { background: var(--color-bg-hover); }
+.dept__toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; height: 100%; text-align: left; }
+.dept__name { font-size: 12px; font-weight: 600; letter-spacing: 0.2px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dept__count { font-size: 11px; color: var(--color-text-tertiary); }
+.dept__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-accent, #f97316); margin-left: 2px; }
+.dept__more-anchor { position: relative; display: inline-flex; }
+.dept__more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-full); opacity: 0; }
+.dept__head:hover .dept__more, .dept__more[aria-expanded="true"], .dept__more:focus-visible { opacity: 1; }
+@media (hover: none) { .dept__more { opacity: 1; } }
+.dept__rows { display: flex; flex-direction: column; gap: 4px; }
+.dept-rail { display: flex; flex-direction: column; gap: 4px; }
+.dept-rail__line { display: block; height: 0.5px; margin: 6px 12px; background: var(--color-border-secondary); }
+
+.dept-modal { width: min(380px, calc(100vw - 48px)); }
+.dept-modal__body { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.dept-modal__hint { font-size: 12px; color: var(--color-danger-text); }
+.dept-modal__actions { display: flex; justify-content: flex-end; gap: 8px; }

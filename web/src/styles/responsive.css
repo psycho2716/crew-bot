@@ -35,6 +35,7 @@
   .chat__header { height: calc(60px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 12px 0; justify-content: center; }
   .chat__header--bare { justify-content: flex-start; }
   .chat__header:not(.chat__header--bare) .chat__menu-btn { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); }
+  .chat__back { top: calc(12px + env(safe-area-inset-top)); }
   .chat__header-right { top: calc(12px + env(safe-area-inset-top)); }
   .chat__pill-anchor { max-width: calc(100% - 112px); }
   .chat__pill { padding: 6px 12px 6px 6px; }

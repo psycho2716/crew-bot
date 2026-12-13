@@ -62,5 +62,16 @@ export const env = {
   openSignup: isLoopbackUrl(serverUrl),
   /** Mark cookies Secure when the server is reached over HTTPS. */
   secureCookies: serverUrl.startsWith('https://'),
+  /** The old SQLite file: read once to import an existing install into Postgres. */
   dbPath: process.env.DB_PATH ?? defaultDbPath(),
+  /** Postgres connection (Supabase session pooler in production). Empty = embedded Postgres in data/pg; memory:// for tests. */
+  databaseUrl: process.env.DATABASE_URL ?? '',
+  /** Supabase project URL for Auth and Storage. */
+  supabaseUrl: process.env.SUPABASE_URL ?? '',
+  /** Supabase anon key for client-side Auth. */
+  supabaseAnonKey: process.env.SUPABASE_ANON_KEY ?? '',
+  /** Supabase service role key for server-side Auth admin operations. */
+  supabaseServiceKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? '',
+  /** Supabase DB URL (session pooler) for direct database access. */
+  supabaseDbUrl: process.env.SUPABASE_DB_URL ?? '',
 };

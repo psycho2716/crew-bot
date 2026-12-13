@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { configApi, type LoginInput, type SiteLogin } from '../../lib/configApi';
-import { useStore } from '../../store';
+import { isHelperBot, useStore } from '../../store';
 import { Icon } from '../Icon';
 import { ConfirmButton, Field } from './ui';
 
@@ -31,7 +31,7 @@ const emptyDraft: Draft = { site: '', loginUrl: '', label: '', username: '', pas
  */
 export function LoginsSection() {
   const allBots = useStore((s) => s.bots);
-  const bots = allBots.filter((b) => b.kind !== 'room');
+  const bots = allBots.filter((b) => b.kind !== 'room' && !isHelperBot(b));
   const [logins, setLogins] = useState<SiteLogin[] | null>(null);
   const [editing, setEditing] = useState<SiteLogin | 'new' | null>(null);
   const [error, setError] = useState<string | null>(null);

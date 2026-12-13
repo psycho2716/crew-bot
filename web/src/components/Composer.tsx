@@ -1,9 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AttachmentRef, Bot } from '@shared/types';
 import { TeachModal } from './TeachModal';
-import { api } from '../lib/api';
-import { displayName, useStore } from '../store';
+import { api, type RoomMember } from '../lib/api';
+import { activeMention, applyMention, filterMentionNames, mentionArrowDest, mentionEditRange, settledMentionHits } from '../lib/mentions';
+import { displayName, isHelperBot, useStore } from '../store';
+import { MentionSuggestions, type MentionCandidate } from './MentionSuggestions';
+import { ComposerMentionMirror } from './MentionText';
 import { Icon } from './Icon';
+import { FileViewer } from './FileViewer';
 import { modKeyLabel, useUiPrefs } from '../lib/uiPrefs';
 import { Menu } from './Menu';
 import { jumpToMessage, useReply } from '../lib/reply';
@@ -14,6 +18,21 @@ import { endCall, isCallActive, startCall, useVoice } from '../voice/call';
 import { useDictation } from '../voice/dictation';
 
 const MAX_H = 200;
+
+/** Grow and shrink the field. An empty value drops the inline height so the CSS one-line size returns. */
+function fitComposerInput(el: HTMLTextAreaElement, value: string) {
+  if (!value) {
+    el.style.height = '';
+    el.style.overflowY = 'hidden';
+    return;
+  }
+  // 'auto' drops the previous pixel height (a leftover 0/hidden box keeps the old scrollHeight).
+  el.style.overflowY = 'hidden';
+  el.style.height = 'auto';
+  const full = el.scrollHeight;
+  el.style.height = `${Math.min(full, MAX_H)}px`;
+  el.style.overflowY = full > MAX_H ? 'auto' : 'hidden';
+}
 const drafts = new Map<string, string>();
 const MAX_FILES = 10;
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -37,20 +56,35 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const sendKey = useUiPrefs((s) => s.sendKey);
   const phone = useMedia(PHONE);
   const [text, setText] = useState(() => drafts.get(bot.id) ?? '');
+  const [caret, setCaret] = useState(() => (drafts.get(bot.id) ?? '').length);
+  const [mentionActive, setMentionActive] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
+  const [mentionFocus, setMentionFocus] = useState(false);
+  const [roomMembers, setRoomMembers] = useState<RoomMember[]>([]);
+  const [memberRoomId, setMemberRoomId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [files, setFiles] = useState<Pending[]>([]);
+  const [viewing, setViewing] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [teaching, setTeaching] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
   const setModal = useStore((s) => s.setModal);
 
   // Per-bot drafts.
-  useEffect(() => { setText(drafts.get(bot.id) ?? ''); setError(null); ref.current?.focus(); }, [bot.id]);
+  useEffect(() => {
+    const draft = drafts.get(bot.id) ?? '';
+    setText(draft);
+    setCaret(draft.length);
+    setMentionDismissed(null);
+    setError(null);
+    ref.current?.focus();
+  }, [bot.id]);
   // A lesson still recording on the server (after a reload): bring its bar back.
   useEffect(() => {
     if (bot.kind === 'room') return;
@@ -95,15 +129,6 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   };
   const removeFile = (key: string) => setFiles((cur) => { const f = cur.find((x) => x.key === key); if (f) discard(f); return cur.filter((x) => x.key !== key); });
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
-
-  // Auto-grow.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = '0px';
-    el.style.height = `${Math.min(el.scrollHeight, MAX_H)}px`;
-    el.style.overflowY = el.scrollHeight > MAX_H ? 'auto' : 'hidden';
-  }, [text]);
 
   // ⌘I focuses the prompt.
   useEffect(() => {
@@ -164,12 +189,75 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
       const after = cur.slice(end);
       const pre = before && !/\s$/.test(before) ? ' ' : '';
       const post = after && !/^\s/.test(after) ? ' ' : '';
-      requestAnimationFrame(() => { if (el) { const pos = before.length + pre.length + t.length; el.focus(); el.setSelectionRange(pos, pos); } });
+      requestAnimationFrame(() => { if (el) { const pos = before.length + pre.length + t.length; el.focus(); el.setSelectionRange(pos, pos); setCaret(pos); } });
       return before + pre + t + post + after;
     });
   };
   const dictation = useDictation(insertText, setError, bot.voiceLanguage);
   const inCall = useVoice((s) => isCallActive(s) && s.botId === bot.id);
+
+  const roster = useStore((s) => s.bots);
+  // Group suggestions are that room's members. A 1:1 chat offers the other visible Bots (send_to_bot targets):
+  // no groups, no hidden helpers, and not the Bot you are already talking to.
+  useEffect(() => {
+    if (bot.kind !== 'room') { setRoomMembers([]); setMemberRoomId(null); return; }
+    let alive = true;
+    api.roomMembers(bot.id).then((r) => { if (alive) { setRoomMembers(r.members); setMemberRoomId(bot.id); } }).catch(() => { if (alive) { setRoomMembers([]); setMemberRoomId(bot.id); } });
+    return () => { alive = false; };
+  }, [bot.id, bot.kind]);
+
+  const candidates = useMemo((): MentionCandidate[] => {
+    if (bot.kind === 'room') {
+      const members = memberRoomId === bot.id ? roomMembers : [];
+      return members
+        .filter((m) => !isHelperBot(m) && m.name.trim())
+        .map((m) => ({ id: m.id, name: m.name, label: m.label, avatarShape: m.avatarShape, avatarColor: m.avatarColor, kind: 'agent' as const }));
+    }
+    return roster
+      .filter((b) => b.kind !== 'room' && !isHelperBot(b) && b.id !== bot.id && b.name.trim())
+      .map((b) => ({ id: b.id, name: b.name, label: b.label, avatarShape: b.avatarShape, avatarColor: b.avatarColor, kind: b.kind }));
+  }, [bot.kind, bot.id, roomMembers, memberRoomId, roster]);
+
+  const mention = activeMention(text, caret);
+  const mentionKey = mention ? `${mention.at}:${mention.query}` : null;
+  const mentionMatches = useMemo(
+    () => (mention ? filterMentionNames(candidates, mention.query) : []),
+    [candidates, mention],
+  );
+  const mentionHitsInText = useMemo(() => settledMentionHits(text, caret, candidates), [text, caret, candidates]);
+  // Auto-grow, and keep the mention overlay on the same scroll and width as the field.
+  // Key off React text, not el.value: send clears state before the DOM value flushes, and a stale
+  // scrollHeight would write the previous tall pixel height back onto an empty field.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    fitComposerInput(el, text);
+    const mirror = mirrorRef.current;
+    if (!mirror) return;
+    const gutter = el.offsetWidth - el.clientWidth;
+    mirror.style.paddingRight = gutter > 0 ? `${gutter}px` : '';
+    mirror.scrollTop = el.scrollTop;
+  }, [text, mentionHitsInText.length]);
+  const mentionOpen = mentionFocus && mention !== null && mentionKey !== mentionDismissed && mentionMatches.length > 0;
+  const mentionIndex = mentionMatches.length ? Math.min(mentionActive, mentionMatches.length - 1) : 0;
+  const [mentionQuery, setMentionQuery] = useState(mentionKey);
+  if (mentionQuery !== mentionKey) {
+    setMentionQuery(mentionKey);
+    setMentionActive(0);
+  }
+
+  const acceptMention = (item: MentionCandidate) => {
+    const el = ref.current;
+    const cur = el?.value ?? text;
+    const pos = el && document.activeElement === el ? el.selectionStart : caret;
+    const hit = activeMention(cur, pos);
+    if (!hit) return;
+    const next = applyMention(cur, hit.at, pos, item.name);
+    setText(next.text);
+    setCaret(next.caret);
+    setMentionDismissed(null);
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(next.caret, next.caret); });
+  };
 
   const hasText = text.trim().length > 0 || ready.length > 0;
   const multiline = text.includes('\n') || (ref.current?.scrollHeight ?? 0) > 30;
@@ -182,11 +270,20 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); } }}
     >
+      {viewing && <FileViewer file={{ kind: 'local', file: viewing }} onClose={() => setViewing(null)} />}
       {dragging && <div className="composer__drop" aria-hidden><Icon name="paperclip" size={18} /> Drop files to attach</div>}
       {teaching && <TeachModal bot={bot} onClose={() => setTeaching(false)} />}
       <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
       {error && <div className="composer__error">{error} <button type="button" className="link-btn" onClick={() => setError(null)}>Dismiss</button></div>}
       <div className={`composer${multiline || files.length || replyTo || found.length ? ' is-multiline' : ''}`}>
+        {mentionOpen && (
+          <MentionSuggestions
+            items={mentionMatches}
+            active={mentionIndex}
+            onActive={setMentionActive}
+            onPick={acceptMention}
+          />
+        )}
         {found.length > 0 && (
           <div className={`composer__private${showPrivate ? ' is-off' : ''}`} role="status">
             <Icon name="lock" size={14} />
@@ -217,11 +314,13 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
           <div className="composer__files">
             {files.map((f) => (
               <div key={f.key} className={`attach-chip is-${f.status}`} title={f.error ? `${f.file.name}: ${f.error}` : f.file.name}>
-                {f.preview ? <img className="attach-chip__thumb" src={f.preview} alt="" /> : <span className="attach-chip__icon"><Icon name="file" size={16} opacity={0.7} /></span>}
-                <span className="attach-chip__text">
-                  <span className="attach-chip__name">{f.file.name}</span>
-                  <span className="attach-chip__meta">{f.status === 'uploading' ? 'Uploading…' : f.status === 'error' ? f.error : sizeText(f.file.size)}</span>
-                </span>
+                <button type="button" className="attach-chip__open" onClick={() => setViewing(f.file)} aria-label={`View ${f.file.name}`}>
+                  {f.preview ? <img className="attach-chip__thumb" src={f.preview} alt="" /> : <span className="attach-chip__icon"><Icon name="file" size={16} opacity={0.7} /></span>}
+                  <span className="attach-chip__text">
+                    <span className="attach-chip__name">{f.file.name}</span>
+                    <span className="attach-chip__meta">{f.status === 'uploading' ? 'Uploading…' : f.status === 'error' ? f.error : sizeText(f.file.size)}</span>
+                  </span>
+                </button>
                 <button type="button" className="attach-chip__x" onClick={() => removeFile(f.key)} aria-label={`Remove ${f.file.name}`}><Icon name="close" size={12} /></button>
               </div>
             ))}
@@ -245,23 +344,73 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
               />
             )}
           </span>
+          <div className="composer__field">
+          {mentionHitsInText.length > 0 && <ComposerMentionMirror ref={mirrorRef} text={text} hits={mentionHitsInText} />}
           <textarea
             ref={ref}
-            className="composer__input"
+            className={`composer__input${mentionHitsInText.length ? ' is-ghost' : ''}`}
             rows={1}
             value={text}
             placeholder={`Message ${phone ? bot.name : displayName(bot)}`}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setText(next);
+              setCaret(e.target.selectionStart ?? next.length);
+              fitComposerInput(e.target, next);
+            }}
+            onScroll={(e) => { if (mirrorRef.current) mirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+            onFocus={() => setMentionFocus(true)}
+            onBlur={(e) => {
+              if (e.currentTarget.closest('.composer')?.querySelector('.mention-pop')?.contains(e.relatedTarget as Node)) return;
+              setMentionFocus(false);
+            }}
             onPaste={(e) => {
               const pasted = Array.from(e.clipboardData.files);
               if (pasted.length) { e.preventDefault(); addFiles(pasted); }
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (sendKey === 'enter' || e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+              if (e.nativeEvent.isComposing) return;
+              if (mentionOpen) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setMentionActive((i) => (i + 1) % mentionMatches.length); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setMentionActive((i) => (i - 1 + mentionMatches.length) % mentionMatches.length); return; }
+                if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); const pick = mentionMatches[mentionIndex]; if (pick) acceptMention(pick); return; }
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const pick = mentionMatches[mentionIndex]; if (pick) acceptMention(pick); return; }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMentionDismissed(mentionKey); return; }
+              }
+              const el = e.currentTarget;
+              const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+              if (plain && (e.key === 'Backspace' || e.key === 'Delete')) {
+                const range = mentionEditRange(text, el.selectionStart ?? 0, el.selectionEnd ?? 0, mentionHitsInText, e.key);
+                if (range) {
+                  e.preventDefault();
+                  const next = text.slice(0, range.start) + text.slice(range.end);
+                  setText(next);
+                  setCaret(range.start);
+                  requestAnimationFrame(() => { el.setSelectionRange(range.start, range.start); });
+                  return;
+                }
+              }
+              if (plain && !e.shiftKey && el.selectionStart === el.selectionEnd && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                const pos = el.selectionStart ?? 0;
+                const dest = mentionArrowDest(text, pos, mentionHitsInText, e.key);
+                if (dest !== null && dest !== pos) {
+                  e.preventDefault();
+                  el.setSelectionRange(dest, dest);
+                  setCaret(dest);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey && (sendKey === 'enter' || e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
               else if (e.key === 'Escape' && replyTo) { e.preventDefault(); e.stopPropagation(); clearReply(); }
             }}
             aria-label={`Message ${bot.name}`}
+            aria-expanded={mentionOpen}
+            aria-controls={mentionOpen ? 'mention-suggestions' : undefined}
+            aria-activedescendant={mentionOpen ? `mention-opt-${mentionMatches[mentionIndex]?.id ?? ''}` : undefined}
+            aria-autocomplete="list"
           />
+          </div>
         </div>
         <div className="composer__right">
           {bot.kind !== 'room' && <ModelPicker bot={bot} onError={setError} />}

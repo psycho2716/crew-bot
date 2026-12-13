@@ -44,12 +44,12 @@ export function expectedNames(kind: string, d: any): { login: boolean; base: str
  * Try to finish a pending key/login step from what the user already saved.
  * Returns where it came from (a Bot's name, or "all your Bots"), or null if nothing matches.
  */
-export function reuseForStep(userId: string, botId: string, kind: string, d: any): { from: string; names: string[] } | null {
+export async function reuseForStep(userId: string, botId: string, kind: string, d: any): Promise<{ from: string; names: string[] } | null> {
   if (kind !== 'credential' && !(kind === 'app' && !d.slug)) return null;
   if (d.noReuse) return null;
   const service = String(d.service || d.name || '');
   const { login, names } = expectedNames(kind, d);
-  const rows = db.prepare('SELECT id, bot_id, name, service, note, value_enc FROM secrets WHERE user_id=?').all(userId) as SecretRow[];
+  const rows = await db.prepare('SELECT id, bot_id, name, service, note, value_enc FROM secrets WHERE user_id=?').all(userId) as SecretRow[];
   const visible = (r: SecretRow) => r.bot_id === null || r.bot_id === botId;
 
   // Already there under the expected names (saved by hand, or reused before)?
@@ -80,12 +80,12 @@ export function reuseForStep(userId: string, botId: string, kind: string, d: any
   const scope = picks[0].bot_id === null ? null : botId;
   const ins = db.prepare(`INSERT INTO secrets(id,user_id,bot_id,name,service,note,value_enc,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)
     ON CONFLICT DO NOTHING`);
-  names.forEach((n, i) => {
+  for (const [i, n] of names.entries()) {
     const src = picks![i];
-    if (rows.some((r) => r.name === n && (r.bot_id ?? '') === (scope ?? ''))) return;
-    ins.run(newId('sec'), userId, scope, n, src.service || service, src.note, src.value_enc, now(), now());
-  });
-  const owner = picks[0].bot_id ? (db.prepare('SELECT name FROM bots WHERE id=?').get(picks[0].bot_id) as any)?.name : null;
+    if (rows.some((r) => r.name === n && (r.bot_id ?? '') === (scope ?? ''))) continue;
+    await ins.run(newId('sec'), userId, scope, n, src.service || service, src.note, src.value_enc, now(), now());
+  }
+  const owner = picks[0].bot_id ? (await db.prepare('SELECT name FROM bots WHERE id=?').get(picks[0].bot_id) as any)?.name : null;
   return { from: picks[0].bot_id === null ? 'all your Bots' : picks[0].bot_id === botId ? 'this Bot' : owner ?? 'another Bot', names };
 }
 

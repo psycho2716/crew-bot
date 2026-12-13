@@ -1,8 +1,16 @@
-import { appendRow, getRow, updateRow } from './store.js';
+import { appendRow, getLive, getRow, updateRow } from './store.js';
 import { protectMessage } from './privacy.js';
-import { enqueue, withQuote } from './agent/loop.js';
+import { enqueue, isBotBusy, withQuote, type Trigger } from './agent/loop.js';
+import { createSubagent, helperOf } from './agent/subagents.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
 import type { AttachmentRef, MessageBody, ReplyRef, Row } from './types.js';
+
+/** Test seam. Production uses the real queue and subagent creator. */
+export interface DeliverHooks {
+  isBotBusy: (botId: string) => boolean;
+  enqueue: (botId: string, trigger: Trigger) => void;
+  createSubagent: (parentId: string, goal: string, label?: string) => { id: string; name: string } | Promise<{ id: string; name: string }>;
+}
 
 /**
  * The one path a user's chat message takes to a Bot, whether it was typed in the web app or sent from
@@ -15,10 +23,10 @@ export type Channel = 'web' | 'telegram';
 export const lastWebMessageAt = new Map<string, number>();
 
 /** A short copy of message `seq` in this chat, for a reply. undefined if it isn't a message here. */
-export function replyRefFor(b: any, seq: unknown): ReplyRef | undefined {
+export async function replyRefFor(b: any, seq: unknown): Promise<ReplyRef | undefined> {
   const n = Number(seq);
   if (!Number.isInteger(n) || n <= 0) return undefined;
-  const row = getRow(b.id, n);
+  const row = await getRow(b.id, n);
   const body = row?.body as MessageBody | undefined;
   if (row?.kind !== 'message' || body?.type !== 'message') return undefined;
   const files = body.attachments?.length ? `[${body.attachments.map((a) => a.name).join(', ')}]` : '';
@@ -29,33 +37,71 @@ export function replyRefFor(b: any, seq: unknown): ReplyRef | undefined {
 }
 
 /** Post a user's message to Bot row `b` (a bots table row). `attachments` must already belong to the user and Bot. */
-export function deliverUserMessage(
+export async function deliverUserMessage(
   userId: string,
   b: any,
   m: { text: string; attachments?: AttachmentRef[]; replySeq?: unknown; showPrivate?: boolean; channel: Channel },
-): { row: Row; hidden: number } {
+  hooks?: Partial<DeliverHooks>,
+): Promise<{ row: Row; hidden: number }> {
   const typed = m.text.trim();
   const attachments = m.attachments ?? [];
   // Passwords, keys, card numbers etc. go to the vault; the chat (and so the AI) only keeps their names.
-  const { text, hidden } = m.showPrivate ? { text: typed, hidden: [] } : protectMessage(userId, b.kind === 'room' ? null : b.id, typed);
-  const replyTo = replyRefFor(b, m.replySeq);
+  const { text, hidden } = m.showPrivate ? { text: typed, hidden: [] } : (await protectMessage(userId, b.kind === 'room' ? null : b.id, typed));
+  const replyTo = await replyRefFor(b, m.replySeq);
   if (m.channel === 'web') lastWebMessageAt.set(userId, Date.now());
-  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}) });
+  const row = await appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}) });
+  const trigger = { type: 'user' as const, text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) };
+  const start = hooks?.enqueue ?? enqueue;
+  const spawn = hooks?.createSubagent ?? createSubagent;
+  const busy = (hooks?.isBotBusy ?? isBotBusy)(b.id) || getLive(b.id).isRunning;
   // Group chats dispatch to their member Bots instead of running their own loop.
-  if (b.kind === 'room') dispatchRoomMessage(b.id, withQuote(text, replyTo) + (attachments.length ? `
-[Attached: ${attachments.map((a) => a.name).join(', ')}]` : ''), enqueue);
+  // Only the user's own text counts: a quoted reply or a file name must not wake someone.
+  if (b.kind === 'room') await dispatchRoomMessage(b.id, text, start);
+  // sqlite stores multitask as 0/1. A turn still in the queue, or a live run (including an approval pause), forks a helper.
+  // Chatter about the current work ("Hello!", "thanks", "go ahead", "is it done?") waits for the running
+  // turn instead: a helper can't answer it and only echoes back into the chat.
+  else if (!!b.multitask && !b.hidden && !b.parent_bot_id && busy && (attachments.length > 0 || !isFollowUpChatter(text))) {
+    const quoted = withQuote(text, replyTo);
+    const files = attachments.length ? `\n[Attached: ${attachments.map((a) => a.name).join(', ')}]` : '';
+    const goal = `[The user sent this while you were busy on another task. Work on it independently and report back with send_to_bot to ${b.name} when done. Do not message the user directly.]\n\n${quoted}${files}`;
+    const label = (text || attachments[0]?.name || 'Task').replace(/\s+/g, ' ').slice(0, 32);
+    try {
+      const sub = await spawn(b.id, goal, label);
+      // Same user trigger the parent would have run, aimed at the helper so its turn actually starts.
+      start(sub.id, { type: 'user', text: goal, ...(attachments.length ? { attachments } : {}) });
+      await appendRow(b.id, 'event', { type: 'event', event: 'subagent-started', text: `Parallel helper started: ${sub.name}`, ref: sub.id });
+    } catch {
+      start(b.id, trigger);
+    }
+  }
   // Any pending question card is answered by a free-text message.
-  else enqueue(b.id, { type: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) });
+  else start(b.id, trigger);
   return { row, hidden: hidden.length };
 }
 
+/**
+ * A message that isn't a separate task: a greeting or thanks, a go-ahead, or a question about the work
+ * already under way. A parallel helper would have nothing to do with it.
+ */
+export function isFollowUpChatter(text: string): boolean {
+  const t = text.trim().toLowerCase().replace(/[\s!.,?…]+$/g, '');
+  if (!t) return true;
+  if (/^(hi+|hello|hey+|yo|sup|good (morning|afternoon|evening|night)|thanks?( you)?|thank you|thx|ty|ok(ay)?|k|cool|great|nice|perfect|awesome|got it|noted|sure|yes|yeah|yep|no|nope|lol|haha|👍|🙏|❤️)$/.test(t)) return true;
+  if (/^((ok(ay)?|yes|sure|then|so|please|pls|now)[\s,]+)*(go ahead|continue|carry on|keep going|proceed|do it|complete it|finish it|finish up|go on|try again|retry)( (please|now|then))?$/.test(t)) return true;
+  return /^(is it|are (you|they)|is (that|this|everything)|did (it|you|they)|have (you|they)|has it)\b.{0,40}\b(done|finished|complete|ready|working|uploaded|sent|fixed)$/.test(t)
+    || /^(any (update|news|progress)|status( update)?|how'?s it going|how is it going|where are we|progress)$/.test(t);
+}
+
 /** Answer a pending question card. Returns false if `seq` isn't a question card. */
-export function answerQuestionCard(userId: string, b: any, seq: number, typed: string): boolean {
-  const row = getRow(b.id, seq);
+export async function answerQuestionCard(userId: string, b: any, seq: number, typed: string): Promise<boolean> {
+  const row = await getRow(b.id, seq);
   if (!row || row.body.type !== 'card' || row.body.card !== 'question') return false;
-  const { text: answer, hidden } = protectMessage(userId, b.id, String(typed ?? ''));
-  updateRow(b.id, row.seq, { ...row.body, status: 'answered', answer });
-  appendRow(b.id, 'message', { type: 'message', role: 'user', text: answer, ...(hidden.length ? { hidden } : {}) });
-  enqueue(b.id, { type: 'user', text: `[Answer to "${row.body.question}"] ${answer}` });
+  const { text: answer, hidden } = await protectMessage(userId, b.id, String(typed ?? ''));
+  await updateRow(b.id, row.seq, { ...row.body, status: 'answered', answer });
+  await appendRow(b.id, 'message', { type: 'message', role: 'user', text: answer, ...(hidden.length ? { hidden } : {}) });
+  const child = row.body.forBotId;
+  const prompt = `[Answer to "${row.body.question}"] ${answer}`;
+  if (child && child !== b.id && (await helperOf(b.id, child))) enqueue(child, { type: 'user', text: prompt });
+  else enqueue(b.id, { type: 'user', text: prompt });
   return true;
 }

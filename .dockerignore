@@ -1,0 +1,23 @@
+# Keep secrets, local data and anything not needed for the server image out of the build context.
+.env
+.env.*
+!.env.example
+data
+**/node_modules
+**/dist
+apps
+# Only the Playwright installer is needed from docker/ (the server copies it into Bot computers).
+docker/**
+!docker/desktop/playwright.sh
+tests
+assets
+design
+docs
+**/*.log
+**/cookies.txt
+**/.DS_Store
+.git
+.claude
+server/test
+server/eval
+web/screenshots

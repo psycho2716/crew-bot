@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
-import { BotAvatarFor } from '../avatar/BotAvatar';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BotAvatar, BotAvatarFor } from '../avatar/BotAvatar';
 import { api } from '../lib/api';
 import { botVars } from '../lib/colors';
-import { displayName, sortedRows, useDetailsShown, useSelectedBot, useStore } from '../store';
+import { displayName, isHelperBot, sortedRows, useDetailsShown, useSelectedBot, useStore } from '../store';
 import { PHONE, useMedia } from '../lib/media';
 import { useConfigUI } from '../configStore';
+import { BotThreadView } from './BotThreadView';
 import { Composer } from './Composer';
 import { Icon } from './Icon';
 import { Menu } from './Menu';
@@ -20,7 +21,7 @@ export function ChatView() {
   const showDetails = useStore((s) => s.showDetails);
   const phone = useMedia(PHONE);
   // Phones: the menu button shows a dot when another Bot has something new.
-  const othersNeedYou = useStore((s) => s.bots.some((b) => b.id !== s.selectedBotId && (b.unread > 0 || !!s.live[b.id]?.awaiting)));
+  const othersNeedYou = useStore((s) => s.bots.some((b) => !isHelperBot(b) && b.id !== s.selectedBotId && (b.unread > 0 || !!s.live[b.id]?.awaiting)));
   const menuBtn = phone && (
     <button type="button" className="icon-btn icon-btn--bordered chat__menu-btn" onClick={() => set({ navOpen: true })} aria-label="Show your Bots" title="Your Bots">
       <Icon name="sidebar" opacity={0.75} />
@@ -29,7 +30,18 @@ export function ChatView() {
   );
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [thread, setThread] = useState<{ id: string; name: string } | null>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const rows = useMemo(() => sortedRows(transcript), [transcript]);
+  const otherBot = useStore((s) => (thread ? s.bots.find((b) => b.id === thread.id) : undefined));
+
+  const botKey = bot?.id ?? '';
+  const [threadBot, setThreadBot] = useState(botKey);
+  if (botKey !== threadBot) {
+    setThreadBot(botKey);
+    setThread(null);
+  }
+  useEffect(() => { if (thread && threadBot === botKey) backRef.current?.focus(); }, [thread, threadBot, botKey]);
 
   if (!bot) {
     return (
@@ -41,15 +53,44 @@ export function ChatView() {
   }
 
   const flash = (t: string) => { setToast(t); setTimeout(() => setToast(null), 2000); };
+  const otherName = otherBot?.name ?? thread?.name ?? '';
+  const detailsBtn = !detailsOpen && (
+    <button type="button" className="icon-btn icon-btn--bordered" onClick={() => showDetails(true)} aria-label="Show details" title="Show details">
+      <Icon name="sidebar" opacity={0.66} style={{ transform: 'scaleX(-1)' }} />
+    </button>
+  );
 
   return (
     <main className="chat" style={botVars(bot.avatarColor)}>
-      <Transcript bot={bot} rows={rows} live={live} loaded={!!transcript?.loaded} />
+      <div className="chat__stage">
+        <div className={`chat__stage-pane${thread ? ' is-hidden' : ''}`}>
+          <Transcript bot={bot} rows={rows} live={live} loaded={!!transcript?.loaded} visible={!thread} onOpenThread={(peer) => { setMenu(false); setThread(peer); }} />
+        </div>
+        {thread && (
+          <div className="chat__stage-pane">
+            <BotThreadView self={bot} otherId={thread.id} otherName={thread.name} />
+          </div>
+        )}
+      </div>
       <VoiceCallBar />
-      <Composer bot={bot} running={!!live?.isRunning} />
-      <header className="chat__header">
-        {menuBtn}
+      {!thread && <Composer bot={bot} running={!!live?.isRunning} />}
+      <header className={`chat__header${thread ? ' is-thread' : ''}`}>
+        {thread ? (
+          <button ref={backRef} type="button" className="icon-btn icon-btn--bordered chat__back" onClick={() => setThread(null)} aria-label={`Back to ${bot.name}`}>
+            <Icon name="chev_left" size={18} />
+          </button>
+        ) : menuBtn}
         <span className="chat__pill-anchor">
+          {thread ? (
+            <span className="chat__pill chat__pill--static">
+              <span className="chat__pair">
+                <BotAvatarFor bot={bot} size={22} />
+                {otherBot ? <BotAvatarFor bot={otherBot} size={22} /> : <BotAvatar shape="blob" color="gray" size={22} />}
+              </span>
+              <span className="chat__pill-name">{bot.name} and {otherName}</span>
+            </span>
+          ) : (
+          <>
           <button type="button" className="chat__pill" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu}>
             <BotAvatarFor bot={bot} size={24} />
             <span className="chat__pill-name">{displayName(bot)}</span>
@@ -66,14 +107,12 @@ export function ChatView() {
               ]}
             />
           )}
+          </>
+          )}
         </span>
         <div className="chat__header-right">
-          {!detailsOpen && (
-            <button type="button" className="icon-btn icon-btn--bordered" onClick={() => showDetails(true)} aria-label="Show details" title="Show details">
-              <Icon name="sidebar" opacity={0.66} style={{ transform: 'scaleX(-1)' }} />
-            </button>
-          )}
-          {!phone && <button type="button" className="share-btn" onClick={() => flash('Sharing isn’t available yet')}>Share</button>}
+          {detailsBtn}
+          {!thread && !phone && <button type="button" className="share-btn" onClick={() => flash('Sharing isn’t available yet')}>Share</button>}
         </div>
       </header>
       {toast && <div className="toast" role="status">{toast}</div>}

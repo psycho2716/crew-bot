@@ -12,6 +12,8 @@ import { ConnectAppsModal } from './components/modals/ConnectAppsModal';
 import { CreateBotModal } from './components/modals/CreateBotModal';
 import { CreateGroupModal } from './components/modals/CreateGroupModal';
 import { SearchModal } from './components/modals/SearchModal';
+import { DesktopApproveModal } from './components/modals/DesktopApproveModal';
+import { rememberDesktopLogin } from './lib/desktop';
 import { ConfigLayer } from './components/config/ConfigLayer';
 import { TasksView } from './components/config/TasksView';
 import { useConfigUI } from './configStore';
@@ -72,6 +74,7 @@ function Shell() {
       {modal === 'apps' && <ConnectAppsModal />}
       {viewerOpen && <ComputerViewer />}
       <ConfigLayer />
+      <DesktopApproveModal />
     </div>
   );
 }
@@ -79,7 +82,7 @@ function Shell() {
 export function App() {
   const authChecked = useStore((s) => s.authChecked);
   const user = useStore((s) => s.user);
-  useEffect(() => { useStore.getState().checkAuth(); }, []);
+  useEffect(() => { rememberDesktopLogin(); useStore.getState().checkAuth(); }, []);
   if (!authChecked) return <div className="boot" />;
   return user ? <Shell /> : <SignIn />;
 }

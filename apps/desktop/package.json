@@ -1,0 +1,69 @@
+{
+  "name": "crewbot-desktop",
+  "productName": "Crewbot",
+  "version": "0.1.0",
+  "description": "Crewbot desktop app",
+  "author": "Crewbot",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit",
+    "dist": "npm run build && electron-builder --win nsis --publish never",
+    "release": "npm run build && electron-builder --win nsis --publish always",
+    "dist:dir": "npm run build && electron-builder --win dir --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0",
+    "vite": "^5.4.21"
+  },
+  "build": {
+    "appId": "com.crewbot.desktop",
+    "productName": "Crewbot",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "static/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Crewbot-Setup-${version}.${ext}",
+      "shortcutName": "Crewbot"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "psycho2716",
+        "repo": "crew-bot",
+        "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "../../docker/desktop",
+        "to": "docker-desktop"
+      }
+    ]
+  }
+}

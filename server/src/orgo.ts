@@ -1,5 +1,6 @@
 import { env } from './env.js';
-import { dockerBox, isDockerId } from './box/docker.js';
+import { isDockerId } from './box/docker.js';
+import { computerBox } from './box/host.js';
 
 const BASE = 'https://www.orgo.ai/api';
 
@@ -111,13 +112,14 @@ const orgoCloud = {
 type Cloud = typeof orgoCloud;
 
 /**
- * The computer API the app uses. Calls with a "docker:" computer id go to the local Docker backend,
+ * The computer API the app uses. Calls with a "docker:" computer id go to a local Docker computer
+ * (on the owner's desktop app or the server's own Docker; see box/host.ts),
  * everything else to Orgo's cloud, so callers don't care where the computer runs.
  */
 export const orgo: Cloud = new Proxy(orgoCloud, {
   get(target, prop: keyof Cloud) {
     const cloud = target[prop] as any;
-    const local = (dockerBox as any)[prop];
+    const local = (computerBox as any)[prop];
     if (typeof cloud !== 'function' || typeof local !== 'function') return cloud;
     return (...args: any[]) => (isDockerId(args[0]) ? local(...args) : cloud(...args));
   },

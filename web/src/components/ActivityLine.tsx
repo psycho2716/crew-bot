@@ -3,9 +3,12 @@ import type { Bot, LiveState, Row } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
 import { activityPhrase } from '../lib/phrases';
 import { elapsed } from '../lib/time';
+import { useStore } from '../store';
 
 /** The single live "activity line": avatar mark + shimmering phrase + elapsed time. */
 export function ActivityLine({ bot, live, rows }: { bot: Bot; live: LiveState; rows: Row[] }) {
+  const actor = useStore((s) => (live.actorBotId ? s.bots.find((b) => b.id === live.actorBotId) : undefined));
+  const mark = actor ?? bot;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -17,7 +20,7 @@ export function ActivityLine({ bot, live, rows }: { bot: Bot; live: LiveState; r
   const waiting = !live.isRunning && (live.awaiting || live.activity?.kind === 'waiting_for_you');
   return (
     <div className={`activity-line${waiting ? ' is-waiting' : ''}`} role="status" aria-live="polite">
-      <span className="activity-line__mark"><BotAvatarFor bot={bot} size={20} /></span>
+      <span className="activity-line__mark"><BotAvatarFor bot={mark} size={20} /></span>
       <span className="activity-line__text shimmer" key={phrase}>{phrase}</span>
       {!waiting && now - since >= 1000 && <span className="activity-line__time">· {elapsed(now - since)}</span>}
       {waiting && live.awaiting?.reason && <span className="activity-line__time">· {live.awaiting.reason}</span>}

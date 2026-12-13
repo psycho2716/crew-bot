@@ -22,15 +22,7 @@ export const GEMINI_VOICES = [
 ];
 export const DEFAULT_GEMINI_VOICE = 'Kore';
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS gemini_settings (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  key_enc TEXT,
-  model TEXT NOT NULL,
-  verified_at INTEGER,
-  updated_at INTEGER NOT NULL
-);
-`);
+// Schema: server/migrations.
 
 // Same scheme as provider keys (providers/store.ts).
 const encKey = crypto.createHash('sha256').update(`ai-provider-keys:${env.sessionSecret}`).digest();
@@ -45,16 +37,16 @@ function decrypt(enc: string | null): string {
 }
 
 const serverKey = () => process.env.GEMINI_API_KEY ?? '';
-const rowOf = (userId: string) => (db.prepare('SELECT * FROM gemini_settings WHERE user_id=?').get(userId) as any) ?? null;
+const rowOf = async (userId: string) => (await db.prepare('SELECT * FROM gemini_settings WHERE user_id=?').get(userId) as any) ?? null;
 
-export function geminiConfig(userId: string): { key: string; model: string; source: 'account' | 'server' | null } {
-  const r = rowOf(userId);
+export async function geminiConfig(userId: string): Promise<{ key: string; model: string; source: 'account' | 'server' | null }> {
+  const r = await rowOf(userId);
   const own = decrypt(r?.key_enc ?? null);
   const key = own || serverKey();
   return { key, model: r?.model || DEFAULT_MODEL, source: own ? 'account' : key ? 'server' : null };
 }
 
-export const geminiReady = (userId: string) => !!geminiConfig(userId).key;
+export const geminiReady = async (userId: string) => !!(await geminiConfig(userId)).key;
 
 /** Check a key with a cheap authenticated call. */
 async function verifyKey(key: string): Promise<string | null> {
@@ -110,7 +102,7 @@ export function geminiSetup(p: { model: string; voice: string; language: string;
 
 /** Mint a one-use token with the setup locked in. Returns the token and the WebSocket URL for the browser. */
 export async function mintGeminiToken(userId: string, setup: ReturnType<typeof geminiSetup>): Promise<{ token: string; websocketUrl: string }> {
-  const { key } = geminiConfig(userId);
+  const { key } = await geminiConfig(userId);
   if (!key) throw new Error('Gemini isn’t set up. Add your Gemini API key in Settings → Voice.');
   const body = {
     uses: 1,
@@ -142,10 +134,10 @@ export async function mintGeminiToken(userId: string, setup: ReturnType<typeof g
 export const geminiApi = new Hono<AuthVars>();
 geminiApi.use('*', requireUser);
 
-const view = (userId: string) => {
-  const r = rowOf(userId);
+const view = async (userId: string) => {
+  const r = await rowOf(userId);
   const own = decrypt(r?.key_enc ?? null);
-  const cfg = geminiConfig(userId);
+  const cfg = await geminiConfig(userId);
   return {
     configured: !!cfg.key,
     source: cfg.source,
@@ -157,15 +149,15 @@ const view = (userId: string) => {
   };
 };
 
-geminiApi.get('/', (c) => c.json(view(c.get('user').id)));
+geminiApi.get('/', async (c) => c.json(await view(c.get('user').id)));
 
 /** Save a key (checked with Google first) and/or the model. */
 geminiApi.put('/', async (c) => {
   const userId = c.get('user').id;
   const b = await c.req.json<{ apiKey?: string; model?: string }>().catch(() => ({} as any));
-  const model = String(b.model ?? '').trim().slice(0, 120) || rowOf(userId)?.model || DEFAULT_MODEL;
+  const model = String(b.model ?? '').trim().slice(0, 120) || (await rowOf(userId))?.model || DEFAULT_MODEL;
   if (!/^[a-z0-9][a-z0-9.\-]*$/i.test(model)) return c.json({ error: 'That doesn’t look like a model id' }, 400);
-  const cur = rowOf(userId);
+  const cur = await rowOf(userId);
   let keyEnc = cur?.key_enc ?? null;
   let verifiedAt = cur?.verified_at ?? null;
   if (typeof b.apiKey === 'string') {
@@ -179,19 +171,19 @@ geminiApi.put('/', async (c) => {
     }
   }
   if (!keyEnc && !serverKey()) return c.json({ error: 'Paste your Gemini API key from aistudio.google.com/apikey' }, 400);
-  db.prepare(`INSERT INTO gemini_settings(user_id,key_enc,model,verified_at,updated_at) VALUES (?,?,?,?,?)
+  await db.prepare(`INSERT INTO gemini_settings(user_id,key_enc,model,verified_at,updated_at) VALUES (?,?,?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET key_enc=excluded.key_enc, model=excluded.model, verified_at=excluded.verified_at, updated_at=excluded.updated_at`)
-    .run(userId, keyEnc, model, verifiedAt, now());
-  return c.json(view(userId));
+        .run(userId, keyEnc, model, verifiedAt, now());
+  return c.json(await view(userId));
 });
 
 /** Remove the key. Bots set to Gemini Live go back to the app's default voice. */
-geminiApi.delete('/', (c) => {
+geminiApi.delete('/', async (c) => {
   const userId = c.get('user').id;
-  db.prepare('DELETE FROM gemini_settings WHERE user_id=?').run(userId);
+  await db.prepare('DELETE FROM gemini_settings WHERE user_id=?').run(userId);
   if (!serverKey()) {
-    db.prepare("UPDATE bots SET voice_engine='xai' WHERE user_id=? AND voice_engine='gemini'").run(userId);
+    await db.prepare("UPDATE bots SET voice_engine='xai' WHERE user_id=? AND voice_engine='gemini'").run(userId);
     hub.emit(userId, { type: 'roster' });
   }
-  return c.json(view(userId));
+  return c.json(await view(userId));
 });

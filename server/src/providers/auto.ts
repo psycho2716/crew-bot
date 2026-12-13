@@ -17,21 +17,7 @@ import { providerFor, type ResolvedProvider } from './store.js';
 export const AUTO_MODEL = 'auto';
 export type Tier = 'fast' | 'standard' | 'powerful';
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS model_routing (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  fast TEXT NOT NULL DEFAULT '',
-  powerful TEXT NOT NULL DEFAULT '',
-  updated_at INTEGER NOT NULL
-);
-`);
-{
-  const cols = new Set((db.prepare('PRAGMA table_info(model_routing)').all() as any[]).map((c) => c.name));
-  if (!cols.has('standard')) db.exec(`ALTER TABLE model_routing ADD COLUMN standard TEXT NOT NULL DEFAULT ''`);
-  if (!cols.has('free_only')) db.exec('ALTER TABLE model_routing ADD COLUMN free_only INTEGER NOT NULL DEFAULT 0');
-  // JSON array of model ids the user counts as free; NULL = the detected list.
-  if (!cols.has('free_list')) db.exec('ALTER TABLE model_routing ADD COLUMN free_list TEXT');
-}
+// Schema: server/migrations.
 
 // ---------- the provider's models ----------
 
@@ -105,6 +91,10 @@ function sizeOf(id: string): number | null {
   return Number(m[1]) * (m[2] === 't' ? 1000 : 1);
 }
 const vendor = (id: string) => (id.includes('/') ? id.split('/')[0] : '');
+/** Old or narrow model families that a newer general model of the same size beats; never the Powerful pick. */
+const DATED = /(^|[-_/.])(llama-?2|codellama|code-?llama|mixtral-8x7b|mistral-7b-instruct-v0\.[12]|gemma-?2b|gemma-7b|falcon|mpt|yi-|dbrx|starling|solar|nous-hermes-2|zephyr|vicuna|phi-2|chatglm|baichuan|arctic|jamba-1\.5-mini)/i;
+/** Specialist models (code, math, medical, roleplay, OCR) are poor general assistants. */
+const SPECIALIST = /(^|[-_/.])(coder|code|math|med|bio|chem|law|legal|rp|roleplay|ocr|vl|vision|omni|audio|nemotron-mini|guard)([-_.\d]|$)/i;
 
 /** Best guesses for the Fast and Powerful tiers on this provider. Either may be '' (use the default). */
 export function guessTiers(models: string[], defaultModel: string): { fast: string; powerful: string } {
@@ -118,8 +108,12 @@ export function guessTiers(models: string[], defaultModel: string): { fast: stri
   const fast = rank(fastPool, (m) => sameVendor(m) * 4 + (FAST_WORDS.test(m) ? 2 : 0) + ((sizeOf(m) ?? 0) >= 7 ? 1 : 0) - (/reasoning|thinking|-r1/i.test(m) ? 3 : 0));
 
   // Powerful: named big, or the largest model listed.
-  const powerPool = chat.filter((m) => m !== defaultModel && (POWER_WORDS.test(m) || (sizeOf(m) ?? 0) >= 100) && !FAST_WORDS.test(m));
-  const powerful = rank(powerPool, (m) => sameVendor(m) * 4 + (POWER_WORDS.test(m) ? 2 : 0) + Math.min(3, Math.log10(Math.max(1, sizeOf(m) ?? 1))));
+  const powerPool = chat.filter((m) => m !== defaultModel && (POWER_WORDS.test(m) || (sizeOf(m) ?? 0) >= 100) && !FAST_WORDS.test(m) && !DATED.test(m) && !SPECIALIST.test(m));
+  const powerScore = (m: string) => sameVendor(m) * 0.5 + (POWER_WORDS.test(m) ? 2 : 0) + Math.min(4, Math.log10(Math.max(1, sizeOf(m) ?? 1)) * 1.4) + (/reasoning|thinking|-r1\b|ultra|super/i.test(m) ? 1 : 0);
+  let powerful = rank(powerPool, powerScore);
+  // Powerful must not be a step down from the default: keep the default when it is at least as big.
+  const ds = sizeOf(defaultModel), ps = powerful ? sizeOf(powerful) : null;
+  if (powerful && ds && ps && ps < ds) powerful = '';
   return { fast, powerful };
 }
 
@@ -135,24 +129,24 @@ export interface Routing {
   freeList: string[] | null;
 }
 
-export function getRouting(userId: string): Routing {
-  const r = db.prepare('SELECT fast, powerful, standard, free_only, free_list FROM model_routing WHERE user_id=?').get(userId) as any;
+export async function getRouting(userId: string): Promise<Routing> {
+  const r = await db.prepare('SELECT fast, powerful, standard, free_only, free_list FROM model_routing WHERE user_id=?').get(userId) as any;
   let freeList: string[] | null = null;
   try { const v = r?.free_list ? JSON.parse(r.free_list) : null; if (Array.isArray(v)) freeList = v.map(String); } catch { /* ignore */ }
   return { fast: r?.fast ?? '', powerful: r?.powerful ?? '', standard: r?.standard ?? '', freeOnly: !!r?.free_only, freeList };
 }
 
-export function setRouting(userId: string, r: Partial<Routing>) {
-  const cur = getRouting(userId);
+export async function setRouting(userId: string, r: Partial<Routing>) {
+  const cur = await getRouting(userId);
   const clean = (v: unknown, d: string) => (v === undefined ? d : String(v ?? '').trim().slice(0, 200));
   const list = r.freeList === undefined ? cur.freeList
     : r.freeList === null ? null
     : [...new Set((Array.isArray(r.freeList) ? r.freeList : []).map((m) => String(m).trim().slice(0, 200)).filter(Boolean))].slice(0, 2000);
-  db.prepare(`INSERT INTO model_routing(user_id, fast, powerful, standard, free_only, free_list, updated_at) VALUES (?,?,?,?,?,?,?)
+  await db.prepare(`INSERT INTO model_routing(user_id, fast, powerful, standard, free_only, free_list, updated_at) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET fast=excluded.fast, powerful=excluded.powerful, standard=excluded.standard,
       free_only=excluded.free_only, free_list=excluded.free_list, updated_at=excluded.updated_at`)
-    .run(userId, clean(r.fast, cur.fast), clean(r.powerful, cur.powerful), clean(r.standard, cur.standard),
-      (r.freeOnly === undefined ? cur.freeOnly : !!r.freeOnly) ? 1 : 0, list ? JSON.stringify(list) : null, now());
+        .run(userId, clean(r.fast, cur.fast), clean(r.powerful, cur.powerful), clean(r.standard, cur.standard),
+          (r.freeOnly === undefined ? cur.freeOnly : !!r.freeOnly) ? 1 : 0, list ? JSON.stringify(list) : null, now());
 }
 
 /** Thrown when free models only is on and there is no free model to use. Never falls back to a paid one. */
@@ -173,7 +167,8 @@ export interface FreeModels {
 }
 
 /** The free chat models for this account: the user's list, else the detected ones. */
-export async function freeModels(userId: string, p: ResolvedProvider, routing = getRouting(userId)): Promise<FreeModels> {
+export async function freeModels(userId: string, p: ResolvedProvider, routingIn?: Routing): Promise<FreeModels> {
+  const routing = routingIn ?? (await getRouting(userId));
   let info: { models: string[]; free: Record<string, string> } | null = null;
   try { info = await listModelInfo(userId, p); } catch { /* provider can't list models */ }
   const detected: Record<string, string> = { ...(info?.free ?? {}) };
@@ -186,7 +181,7 @@ export async function freeModels(userId: string, p: ResolvedProvider, routing = 
 
 /** Every model to label "free" in model lists, with why: the user's list if they edited it, else the detected one. */
 export async function freeLabels(userId: string, p: ResolvedProvider): Promise<Record<string, string>> {
-  const routing = getRouting(userId);
+  const routing = await getRouting(userId);
   const { detected } = await freeModels(userId, p, routing);
   if (!routing.freeList) return detected;
   return Object.fromEntries(routing.freeList.map((m) => [m, detected[m] ?? 'you marked it free']));
@@ -201,7 +196,7 @@ export function freeInListing(baseURL: string, raw: any[]): Record<string, strin
 
 /** The model for each tier: the user's choice, else the guess, else the account default. */
 export async function tierModels(userId: string, p: ResolvedProvider): Promise<Record<Tier, string> & { guessed: Routing; freeOnly: boolean; free?: FreeModels }> {
-  const chosen = getRouting(userId);
+  const chosen = await getRouting(userId);
   if (chosen.freeOnly) return freeTierModels(userId, p, chosen);
   let guessed = { fast: '', powerful: '' };
   if (!chosen.fast || !chosen.powerful) {
@@ -236,7 +231,7 @@ async function freeTierModels(userId: string, p: ResolvedProvider, chosen: Routi
  * another free tier model. null = nothing else to try.
  */
 export async function fallbackModel(userId: string, base: ResolvedProvider, failed: string): Promise<string | null> {
-  if (!getRouting(userId).freeOnly) return failed === base.model ? null : base.model;
+  if (!(await getRouting(userId)).freeOnly) return failed === base.model ? null : base.model;
   try {
     const t = await tierModels(userId, base);
     return [t.standard, t.fast, t.powerful].find((m) => m !== failed) ?? null;
@@ -245,7 +240,7 @@ export async function fallbackModel(userId: string, base: ResolvedProvider, fail
 
 /** The one model for an Auto Bot where there is no request to sort (voice calls): the standard tier. */
 export async function autoStandard(userId: string, base: ResolvedProvider): Promise<string> {
-  if (!getRouting(userId).freeOnly) return base.model;
+  if (!(await getRouting(userId)).freeOnly) return base.model;
   return (await tierModels(userId, base)).standard;
 }
 
@@ -254,13 +249,13 @@ export async function autoStandard(userId: string, base: ResolvedProvider): Prom
  * a free model, unless the Bot has its own model picked. Throws NoFreeModelError if none is free.
  */
 export async function backgroundProvider(userId: string, botId?: string): Promise<ResolvedProvider> {
-  const base = providerFor(userId);
-  if (!getRouting(userId).freeOnly) return base;
+  const base = await providerFor(userId);
+  if (!(await getRouting(userId)).freeOnly) return base;
   if (botId) {
-    const b = db.prepare('SELECT model FROM bots WHERE id=?').get(botId) as any;
+    const b = await db.prepare('SELECT model FROM bots WHERE id=?').get(botId) as any;
     if (b?.model && b.model !== AUTO_MODEL) return base;
   }
-  return withModel(base, (await tierModels(userId, base)).standard);
+  return await withModel(base, (await tierModels(userId, base)).standard);
 }
 
 // ---------- sorting a request ----------
@@ -277,6 +272,10 @@ const GREETING = /^(hi+|hello|hey+|yo|sup|thanks?|thank you|thx|ty|ok(ay)?|cool|
 const CONTINUE = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|go|ahead|do|it|that|continue|keep|going|proceed|carry|on|sounds|good|approved?|next|try|again|retry|please|pls|then)[\s!.,]*)+$/i;
 const HEAVY = /\b(research|analy[sz]e|analysis|compare|comparison|evaluate|investigate|debug|refactor|architect(ure)?|design (a|an|the)|strategy|plan (out|for)|in[- ]depth|comprehensive|detailed|thorough|step[- ]by[- ]step|prove|proof|derive|optimi[sz]e|report|essay|whitepaper|proposal|spreadsheet|financial model|forecast|algorithm|implement|write (a|an|the|some) (script|program|code|app|function|class|query)|build (a|an|the|me)|migrate|audit|review (the|my|this) (code|contract|document))\b/i;
 const MEDIUM = /\b(summari[sz]e|explain|why (does|is|do)|how (do|does|can|should|would)|write|draft|rewrite|email|reply|translate|fix|calculate|organi[sz]e|schedule|outline|list|find|look up|search)\b/i;
+/** Requests that need a tool (an app, a file, the computer, a schedule), so the smallest model is a poor fit. */
+const TOOLISH = /\b(send|email|text|message|remind|schedule|book|save|create|make|add|update|delete|remove|check|open|run|install|my (inbox|email|calendar|files?|drive|docs?|notes|tasks|account))\b|https?:\/\/|www\.|\.(com|org|net|io|dev|test)\b/i;
+/** The user says the last attempt was wrong or didn't work. */
+const CORRECTION = /^(no|nope|wrong|incorrect|not (quite|right|like that|what i)|that'?s (wrong|not|incorrect)|try again|still (wrong|not|broken)|you (missed|forgot|didn'?t))\b|\b(that'?s not what i (asked|meant|wanted)|didn'?t work|doesn'?t work|still (wrong|broken|not working)|you got it wrong|try again)\b/i;
 const AGENTIC = /\b(on (the|your) computer|in (the|your) browser|browse|website|web ?site|log ?in|sign ?in|fill (out|in)|book (a|me)|order|purchase|download|upload|scrape|go to (the )?(site|page)|open (the )?(site|page|app))\b/i;
 
 export interface Pick { tier: Tier; reason: string }
@@ -289,6 +288,8 @@ export function classify(t: TaskInput, previous?: Tier): Pick {
   const words = text ? text.split(/\s+/).length : 0;
   const files = t.attachments ?? [];
 
+  // The last answer was wrong: try again one tier up.
+  if (CORRECTION.test(text) && previous) return { tier: tierAbove(previous), reason: 'retrying after a correction' };
   if (!files.length && words <= 6 && CONTINUE.test(text) && previous) return { tier: previous, reason: 'follow-up to the last request' };
   if (!files.length && words <= 8 && GREETING.test(text)) return { tier: 'fast', reason: 'a greeting or quick reply' };
 
@@ -302,6 +303,7 @@ export function classify(t: TaskInput, previous?: Tier): Pick {
   const docs = files.filter((f) => !/^image\//.test(f.mime));
   if (docs.length) { score += 2; why.push('attached files'); } else if (files.length) { score += 1; why.push('attached images'); }
   if (t.source === 'routine') { score = Math.max(score, 1); why.push('a scheduled routine'); }
+  if (score < 1 && TOOLISH.test(text)) { score = 1; why.push('needs a tool'); }
   const medium = MEDIUM.test(text);
 
   // One strong signal (analysis, code, computer work, documents, a long brief) is enough for Powerful.
@@ -335,6 +337,27 @@ export async function escalate(userId: string, botId: string, base: ResolvedProv
   return out;
 }
 
+export const tierAbove = (t: Tier): Tier => (t === 'fast' ? 'standard' : 'powerful');
+
+/**
+ * After a failed attempt in this turn (tool errors, empty or unusable replies): move one tier up, to a
+ * model different from `current`. null when there is nothing stronger to try.
+ */
+export async function escalateAfterFailure(userId: string, botId: string, base: ResolvedProvider, current: string, reason: string): Promise<LastPick | null> {
+  const cur = lastPicks.get(botId);
+  const models = await tierModels(userId, base);
+  const order: Tier[] = ['fast', 'standard', 'powerful'];
+  const from = cur?.tier ?? (Object.entries({ fast: models.fast, standard: models.standard, powerful: models.powerful }).find(([, m]) => m === current)?.[0] as Tier | undefined) ?? 'standard';
+  for (const tier of order.slice(order.indexOf(from) + 1)) {
+    if (models[tier] && models[tier] !== current) {
+      const out: LastPick = { tier, reason, model: models[tier], at: now() };
+      lastPicks.set(botId, out);
+      return out;
+    }
+  }
+  return null;
+}
+
 export function rememberFallback(botId: string, model: string) {
   const cur = lastPicks.get(botId);
   if (cur) lastPicks.set(botId, { ...cur, model, reason: `${cur.reason} (the ${cur.tier} model failed, so ${model} was used)` });
@@ -347,14 +370,14 @@ export function rememberFallback(botId: string, model: string) {
  * supported"…). Learned from the error, then those models get text-only requests: screenshots and
  * images in the chat are left out for them. Kept in the database so it survives restarts.
  */
-db.exec(`CREATE TABLE IF NOT EXISTS text_only_models (base_url TEXT NOT NULL, model TEXT NOT NULL, learned_at INTEGER NOT NULL, PRIMARY KEY (base_url, model));`);
+// Schema: server/migrations.
 
-export function isTextOnly(baseURL: string, model: string): boolean {
-  return !!db.prepare('SELECT 1 FROM text_only_models WHERE base_url=? AND model=?').get(baseURL, model);
+export async function isTextOnly(baseURL: string, model: string): Promise<boolean> {
+  return !!(await db.prepare('SELECT 1 FROM text_only_models WHERE base_url=? AND model=?').get(baseURL, model));
 }
 
-export function markTextOnly(baseURL: string, model: string) {
-  db.prepare('INSERT OR REPLACE INTO text_only_models(base_url, model, learned_at) VALUES (?,?,?)').run(baseURL, model, now());
+export async function markTextOnly(baseURL: string, model: string) {
+  await db.prepare('INSERT INTO text_only_models(base_url, model, learned_at) VALUES (?,?,?) ON CONFLICT (base_url, model) DO UPDATE SET learned_at=excluded.learned_at').run(baseURL, model, now());
 }
 
 /** An error saying the model can't take images. */
@@ -364,6 +387,6 @@ export function isImageError(e: any): boolean {
 }
 
 /** The provider for `model`, text-only if that model is known not to read images. */
-export function withModel<P extends { baseURL: string; model: string; vision: boolean }>(base: P, model: string): P {
-  return { ...base, model, vision: base.vision && !isTextOnly(base.baseURL, model) };
+export async function withModel<P extends { baseURL: string; model: string; vision: boolean }>(base: P, model: string): Promise<P> {
+  return { ...base, model, vision: base.vision && !(await isTextOnly(base.baseURL, model)) };
 }

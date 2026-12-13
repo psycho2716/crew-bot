@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Bot } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
 import { api, type RoomMember } from '../lib/api';
-import { useStore } from '../store';
+import { isHelperBot, useStore } from '../store';
 import { Icon } from './Icon';
 
 /** Members of a group chat, with add/remove. Shown in the details panel for rooms. */
@@ -23,7 +23,7 @@ export function MembersCard({ room }: { room: Bot }) {
   };
 
   const ids = members?.map((m) => m.id) ?? [];
-  const candidates = bots.filter((b) => b.kind !== 'room' && !ids.includes(b.id));
+  const candidates = bots.filter((b) => b.kind !== 'room' && !isHelperBot(b) && !ids.includes(b.id));
 
   return (
     <div className="panel-card members">

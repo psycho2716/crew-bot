@@ -2,7 +2,8 @@ import { db, now } from './db.js';
 import { env } from './env.js';
 import { hub } from './lib/hub.js';
 import { orgo, OrgoError } from './orgo.js';
-import { DockerError, dockerBox, dockerStatus } from './box/docker.js';
+import { DockerError } from './box/docker.js';
+import { computerBox, computerStatusFor } from './box/host.js';
 import { getBotRow, getLive, setLive } from './store.js';
 import type { ComputerState } from './types.js';
 
@@ -34,6 +35,27 @@ export function devtoolsPort(botId: string): number {
   return 9300 + (h % 600);
 }
 
+/**
+ * Keeps Chrome from filling the computer's disk. Otherwise Chrome downloads its on-device AI model
+ * (about 2.7 GB) into every Bot's profile and grows each HTTP cache without a cap. A managed policy turns
+ * the model off and caps the cache. It is written once; Google Chrome and Chromium read different folders.
+ */
+const CHROME_POLICY = JSON.stringify({ GenAILocalFoundationalModelSettings: 1, DiskCacheSize: 104_857_600 });
+export const CHROME_FLAGS =
+  '--disable-features=OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OnDeviceModelPerformanceParams --disk-cache-size=104857600';
+
+/**
+ * Runs before a Bot's Chrome starts, while it isn't running. It removes the downloaded AI model and old caches
+ * from the profile ($P), and Chrome's leftover multi-GB downloads in /tmp. Sign-ins and site data are kept.
+ */
+export function chromeCleanupScript(): string {
+  return (
+    `for d in /etc/opt/chrome/policies/managed /etc/chromium/policies/managed; do [ -f "$d/crewbot.json" ] || { mkdir -p "$d" && printf '%s' '${CHROME_POLICY}' > "$d/crewbot.json"; } 2>/dev/null; done; ` +
+    `rm -rf "$P/OptGuideOnDeviceModel" "$P/Default/Cache" "$P/Default/Code Cache" "$P/component_crx_cache" 2>/dev/null; ` +
+    `find /tmp -maxdepth 2 -path '/tmp/com.google.Chrome.*' -type f -size +50M -mmin +30 -delete 2>/dev/null; `
+  );
+}
+
 /** X display for a screen id. */
 export const displayFor = (screen: string) => (screen === 'default' ? ':99' : `:${screen.replace('screen-', '')}`);
 
@@ -47,7 +69,7 @@ export function chromeScript(botId: string, screen: string, url?: string): strin
   const port = devtoolsPort(botId);
   const pat = chromeProfilePattern(botId);
   const launch = (target: string) =>
-    `setsid nohup google-chrome --no-sandbox --no-first-run --no-default-browser-check --disable-dev-shm-usage --password-store=basic ` +
+    chromeCleanupScript() + `setsid nohup google-chrome ${CHROME_FLAGS} --no-sandbox --no-first-run --no-default-browser-check --disable-dev-shm-usage --password-store=basic ` +
     `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port} ` +
     `--user-data-dir="$P" --start-maximized ${target} >/tmp/chrome-${botId}.log 2>&1 < /dev/null & `;
   // The profile path is assembled in a variable ("profile""s") so this shell's own command line never
@@ -76,27 +98,27 @@ export async function linkLegacyBoxRoot(computerId: string): Promise<void> {
   } catch { /* retried on the next call */ }
 }
 
-function rowFor(userId: string) {
-  let r = db.prepare('SELECT * FROM computers WHERE user_id=?').get(userId) as any;
+async function rowFor(userId: string) {
+  let r = await db.prepare('SELECT * FROM computers WHERE user_id=?').get(userId) as any;
   if (!r) {
-    db.prepare("INSERT INTO computers(user_id,status,updated_at) VALUES (?, 'absent', ?)").run(userId, now());
-    r = db.prepare('SELECT * FROM computers WHERE user_id=?').get(userId);
+    await db.prepare("INSERT INTO computers(user_id,status,updated_at) VALUES (?, 'absent', ?)").run(userId, now());
+    r = await db.prepare('SELECT * FROM computers WHERE user_id=?').get(userId);
   }
   return r;
 }
 
-function setStatus(userId: string, status: ComputerState['status'], extra: { orgoId?: string; error?: string | null } = {}) {
-  db.prepare('UPDATE computers SET status=?, orgo_id=COALESCE(?, orgo_id), error=?, updated_at=? WHERE user_id=?').run(status, extra.orgoId ?? null, extra.error ?? null, now(), userId);
-  hub.emit(userId, { type: 'computer', state: computerState(userId) });
+async function setStatus(userId: string, status: ComputerState['status'], extra: { orgoId?: string; error?: string | null } = {}) {
+  await db.prepare('UPDATE computers SET status=?, orgo_id=COALESCE(?, orgo_id), error=?, updated_at=? WHERE user_id=?').run(status, extra.orgoId ?? null, extra.error ?? null, now(), userId);
+  hub.emit(userId, { type: 'computer', state: await computerState(userId) });
 }
 
 export type Backend = 'orgo' | 'docker';
 export const defaultBackend = (): Backend => (env.orgoKey ? 'orgo' : 'docker');
 export const backendOf = (r: any): Backend => (r?.backend === 'docker' || r?.backend === 'orgo' ? r.backend : defaultBackend());
 
-export function computerState(userId: string): ComputerState {
-  const r = rowFor(userId);
-  const screens = (db.prepare('SELECT bot_id, screen_id FROM screens WHERE user_id=?').all(userId) as any[]).map((s) => ({ botId: s.bot_id, screenId: s.screen_id }));
+export async function computerState(userId: string): Promise<ComputerState> {
+  const r = await rowFor(userId);
+  const screens = (await db.prepare('SELECT bot_id, screen_id FROM screens WHERE user_id=?').all(userId) as any[]).map((s) => ({ botId: s.bot_id, screenId: s.screen_id }));
   return { status: r.status, orgoId: r.orgo_id, error: r.error, screens, backend: backendOf(r) };
 }
 
@@ -107,27 +129,27 @@ const notFound = (e: any) => (e instanceof OrgoError || e instanceof DockerError
  * is kept so switching back picks it up again. Bots get new screens on the other computer.
  */
 export async function setBackend(userId: string, backend: Backend): Promise<ComputerState> {
-  const r = rowFor(userId);
+  const r = await rowFor(userId);
   const cur = backendOf(r);
   if (backend === 'orgo' && !env.orgoKey) throw new Error('Add ORGO_API_KEY to the server’s .env to use Orgo cloud computers');
   if (backend === 'docker') {
-    const d = await dockerStatus();
-    if (!d.ok) throw new Error(`Docker isn’t available on this server: ${d.error ?? 'not running'}`);
+    const d = await computerStatusFor(userId);
+    if (!d.ok) throw new Error(d.via === 'server' ? `Docker isn’t available on this server: ${d.error ?? 'not running'}` : d.error ?? 'Docker isn’t running on your PC');
   }
   if (cur === backend) {
-    if (!r.backend) db.prepare('UPDATE computers SET backend=? WHERE user_id=?').run(backend, userId);
-    return computerState(userId);
+    if (!r.backend) await db.prepare('UPDATE computers SET backend=? WHERE user_id=?').run(backend, userId);
+    return await computerState(userId);
   }
   if (inflight.has(userId)) throw new Error('The computer is starting. Try again in a moment.');
   if (r.orgo_id && r.status === 'running') await suspendComputer(userId, 'switching backend').catch(() => {});
   const keep = cur === 'orgo' ? 'cloud_id' : 'local_id';
   const next = backend === 'orgo' ? r.cloud_id : r.local_id;
-  db.prepare(`UPDATE computers SET ${keep}=COALESCE(orgo_id, ${keep}), orgo_id=?, backend=?, status=?, error=NULL, updated_at=? WHERE user_id=?`)
-    .run(next ?? null, backend, next ? 'suspended' : 'absent', now(), userId);
-  db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
+  await db.prepare(`UPDATE computers SET ${keep}=COALESCE(orgo_id, ${keep}), orgo_id=?, backend=?, status=?, error=NULL, updated_at=? WHERE user_id=?`)
+        .run(next ?? null, backend, next ? 'suspended' : 'absent', now(), userId);
+  await db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
   console.log(`[computer] user=${userId} switched ${cur} -> ${backend}`);
-  hub.emit(userId, { type: 'computer', state: computerState(userId) });
-  return computerState(userId);
+  hub.emit(userId, { type: 'computer', state: await computerState(userId) });
+  return await computerState(userId);
 }
 
 let workspaceId = env.orgoWorkspaceId;
@@ -158,59 +180,59 @@ export function ensureComputer(userId: string): Promise<string> {
   if (existing) return existing;
   const p = (async () => {
     await suspending.get(userId)?.catch(() => {});
-    const r = rowFor(userId);
+    const r = await rowFor(userId);
     try {
       if (!r.orgo_id && backendOf(r) === 'docker') {
-        setStatus(userId, 'creating');
-        const c = await dockerBox.createComputer(userId);
-        db.prepare('UPDATE computers SET backend=? WHERE user_id=?').run('docker', userId);
-        setStatus(userId, 'running', { orgoId: c.id });
+        await setStatus(userId, 'creating');
+        const c = await computerBox.createComputer(userId);
+        await db.prepare('UPDATE computers SET backend=? WHERE user_id=?').run('docker', userId);
+        await setStatus(userId, 'running', { orgoId: c.id });
         await prepareBox(c.id);
         return c.id;
       }
       if (!r.orgo_id) {
         if (!env.orgoKey) throw new Error('Orgo isn’t set up on this server. Choose “Local Docker” in Settings → Computer.');
         await ensureWorkspace();
-        setStatus(userId, 'creating');
-        const user = db.prepare('SELECT email FROM users WHERE id=?').get(userId) as any;
+        await setStatus(userId, 'creating');
+        const user = await db.prepare('SELECT email FROM users WHERE id=?').get(userId) as any;
         const name = `teammates-${(user?.email ?? userId).split('@')[0].replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 30)}-${userId.slice(-6)}`;
         const c = await orgo.createComputer(name, `teammates-box-${userId}`);
-        setStatus(userId, mapStatus(c.status), { orgoId: c.id });
+        await setStatus(userId, mapStatus(c.status), { orgoId: c.id });
         await prepareBox(c.id);
-        setStatus(userId, 'running', { orgoId: c.id });
+        await setStatus(userId, 'running', { orgoId: c.id });
         return c.id;
       }
       const c = await orgo.getComputer(r.orgo_id);
       if (c.status === 'running') {
-        if (r.status !== 'running') setStatus(userId, 'running');
+        if (r.status !== 'running') await setStatus(userId, 'running');
         return c.id;
       }
       if (c.status === 'suspended' || c.status === 'suspending' || c.asleep) {
         const t0 = Date.now();
         console.log(`[computer] resume user=${userId} computer=${c.id} (was ${c.status}${c.asleep ? `, asleep in ${c.asleep.where}` : ''})`);
-        setStatus(userId, 'resuming');
+        await setStatus(userId, 'resuming');
         // Let an in-flight suspend settle first; resuming mid-suspend can be rejected.
         for (let i = 0; i < 40 && (await orgo.getComputer(c.id)).status === 'suspending'; i++) await new Promise((res) => setTimeout(res, 3000));
         await orgo.resume(c.id);
         await waitRunning(c.id);
         console.log(`[computer] resumed user=${userId} in ${Math.round((Date.now() - t0) / 1000)}s`);
       } else if (c.status === 'frozen' || c.status === 'stopped' || c.status === 'error') {
-        setStatus(userId, 'starting');
+        await setStatus(userId, 'starting');
         await orgo.start(c.id);
         await waitRunning(c.id);
       } else {
-        setStatus(userId, mapStatus(c.status));
+        await setStatus(userId, mapStatus(c.status));
         await waitRunning(c.id);
       }
-      setStatus(userId, 'running');
+      await setStatus(userId, 'running');
       return c.id;
     } catch (e: any) {
       if (notFound(e)) {
         // Computer was deleted out from under us: forget it so the next call recreates it.
-        db.prepare("UPDATE computers SET orgo_id=NULL, status='absent' WHERE user_id=?").run(userId);
-        db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
+        await db.prepare("UPDATE computers SET orgo_id=NULL, status='absent' WHERE user_id=?").run(userId);
+        await db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
       }
-      setStatus(userId, 'error', { error: String(e?.message ?? e) });
+      await setStatus(userId, 'error', { error: String(e?.message ?? e) });
       throw e;
     } finally {
       inflight.delete(userId);
@@ -250,9 +272,9 @@ export async function screenFor(userId: string, botId: string, opts: { exclusive
   await linkLegacyBoxRoot(computerId);
   await retireExtraScreens(userId, computerId);
   if (opts.exclusive) await takeScreen(userId, botId, computerId);
-  const had = db.prepare('SELECT screen_id FROM screens WHERE bot_id=?').get(botId) as any;
-  db.prepare('INSERT OR REPLACE INTO screens(bot_id,user_id,screen_id,last_used_at) VALUES (?,?,?,?)').run(botId, userId, SHARED_SCREEN, now());
-  if (had?.screen_id !== SHARED_SCREEN) hub.emit(userId, { type: 'computer', state: computerState(userId) });
+  const had = await db.prepare('SELECT screen_id FROM screens WHERE bot_id=?').get(botId) as any;
+  await db.prepare('INSERT INTO screens(bot_id,user_id,screen_id,last_used_at) VALUES (?,?,?,?) ON CONFLICT (bot_id) DO UPDATE SET user_id=excluded.user_id, screen_id=excluded.screen_id, last_used_at=excluded.last_used_at').run(botId, userId, SHARED_SCREEN, now());
+  if (had?.screen_id !== SHARED_SCREEN) hub.emit(userId, { type: 'computer', state: await computerState(userId) });
   return { computerId, screenId: SHARED_SCREEN };
 }
 
@@ -271,15 +293,15 @@ async function takeScreen(userId: string, botId: string, computerId: string) {
         } catch { /* best effort */ }
       }
       holders.set(userId, { botId, at: Date.now() });
-      if (waiting) setLive(botId, { activity: { kind: 'on_its_computer', since: now() } });
+      if (waiting) await setLive(botId, { activity: { kind: 'on_its_computer', since: now() } });
       return;
     }
     if (!getLive(botId).isRunning) throw new Error('interrupted');
-    const other = getBotRow(h!.botId)?.name ?? 'another Bot';
+    const other = (await getBotRow(h!.botId))?.name ?? 'another Bot';
     if (Date.now() - t0 > MAX_WAIT_MS) throw new Error(`The computer is busy: ${other} has been using it for a while. Try again in a few minutes, or do this without the screen.`);
     if (!waiting) {
       waiting = true;
-      setLive(botId, { activity: { kind: 'on_its_computer', detail: `Waiting for the computer (${other} is using it)`, since: now() } });
+      await setLive(botId, { activity: { kind: 'on_its_computer', detail: `Waiting for the computer (${other} is using it)`, since: now() } });
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
@@ -294,7 +316,7 @@ async function retireExtraScreens(userId: string, computerId: string) {
       if (sc.id !== SHARED_SCREEN) await orgo.deleteScreen(computerId, sc.id).catch(() => {});
     }
   } catch { /* the computer can't list screens; nothing to close */ }
-  db.prepare('UPDATE screens SET screen_id=? WHERE user_id=?').run(SHARED_SCREEN, userId);
+  await db.prepare('UPDATE screens SET screen_id=? WHERE user_id=?').run(SHARED_SCREEN, userId);
 }
 
 const suspending = new Map<string, Promise<void>>();
@@ -303,17 +325,17 @@ export function suspendComputer(userId: string, reason = 'manual'): Promise<void
   const existing = suspending.get(userId);
   if (existing) return existing;
   const p = (async () => {
-    const r = rowFor(userId);
+    const r = await rowFor(userId);
     if (!r.orgo_id) return;
     console.log(`[computer] suspend user=${userId} computer=${r.orgo_id} reason=${reason}`);
-    setStatus(userId, 'suspending');
+    await setStatus(userId, 'suspending');
     try {
       await orgo.suspend(r.orgo_id);
-      setStatus(userId, 'suspended');
+      await setStatus(userId, 'suspended');
       console.log(`[computer] suspended user=${userId}`);
     } catch (e: any) {
       console.warn(`[computer] suspend failed user=${userId}: ${e?.message ?? e}`);
-      setStatus(userId, 'running', { error: String(e?.message ?? e) });
+      await setStatus(userId, 'running', { error: String(e?.message ?? e) });
       throw e;
     }
   })();
@@ -324,18 +346,18 @@ export function suspendComputer(userId: string, reason = 'manual'): Promise<void
 
 /** Refresh status from Orgo (cheap; used when the UI opens). */
 export async function refreshComputer(userId: string): Promise<ComputerState> {
-  const r = rowFor(userId);
+  const r = await rowFor(userId);
   if (r.orgo_id) {
     try {
       const c = await orgo.getComputer(r.orgo_id);
       const s = mapStatus(c.asleep ? 'suspended' : c.status);
-      if (s !== r.status) setStatus(userId, s);
+      if (s !== r.status) await setStatus(userId, s);
     } catch (e: any) {
       if (notFound(e)) {
-        db.prepare("UPDATE computers SET orgo_id=NULL, status='absent' WHERE user_id=?").run(userId);
-        db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
+        await db.prepare("UPDATE computers SET orgo_id=NULL, status='absent' WHERE user_id=?").run(userId);
+        await db.prepare('DELETE FROM screens WHERE user_id=?').run(userId);
       }
     }
   }
-  return computerState(userId);
+  return await computerState(userId);
 }

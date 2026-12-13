@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { db, now } from './db.js';
+import { resourceBotIds } from './agent/subagents.js';
 import { newId } from './lib/ids.js';
 import { requireUser, type AuthVars } from './lib/auth.js';
 import { decryptKey, encryptKey } from './providers/store.js';
@@ -11,24 +12,7 @@ import { decryptKey, encryptKey } from './providers/store.js';
  * (fill_saved_login), and the server types it only after checking that the browser is on that website.
  */
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS site_logins (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  bot_id TEXT REFERENCES bots(id) ON DELETE CASCADE,
-  site TEXT NOT NULL,
-  login_url TEXT NOT NULL DEFAULT '',
-  label TEXT NOT NULL DEFAULT '',
-  username_enc TEXT NOT NULL,
-  password_enc TEXT NOT NULL,
-  totp_enc TEXT NOT NULL DEFAULT '',
-  note TEXT NOT NULL DEFAULT '',
-  last_used_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS site_logins_user ON site_logins(user_id, site);
-`);
+// Schema: server/migrations.
 
 export interface SiteLogin {
   id: string;
@@ -75,11 +59,12 @@ const toInfo = (r: any): SiteLogin => ({
   lastUsedAt: r.last_used_at ?? null, updatedAt: r.updated_at,
 });
 
-export function listLogins(userId: string, botId?: string): SiteLogin[] {
-  const rows = (botId
-    ? db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY site, label').all(userId, botId)
-    : db.prepare('SELECT * FROM site_logins WHERE user_id=? ORDER BY site, label').all(userId)) as any[];
-  return rows.map(toInfo);
+export async function listLogins(userId: string, botId?: string): Promise<SiteLogin[]> {
+  if (!botId) return (await db.prepare('SELECT * FROM site_logins WHERE user_id=? ORDER BY site, label').all(userId) as any[]).map(toInfo);
+  if ((await resourceBotIds(botId)).length === 1) {
+    return (await db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY site, label').all(userId, botId) as any[]).map(toInfo);
+  }
+  return (await loginRows(userId, botId)).map(toInfo);
 }
 
 /** Base32 (RFC 4648) secret from an authenticator setup key or an otpauth:// URL. */
@@ -132,7 +117,7 @@ export interface LoginInput {
 
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-export function saveLogin(userId: string, input: LoginInput, id?: string): SiteLogin {
+export async function saveLogin(userId: string, input: LoginInput, id?: string): Promise<SiteLogin> {
   const site = siteOf(input.site || input.loginUrl || '');
   if (!site) throw new Error('Enter the website, like github.com or https://app.example.com/login');
   let loginUrl = clean(input.loginUrl, 500);
@@ -142,7 +127,7 @@ export function saveLogin(userId: string, input: LoginInput, id?: string): SiteL
     try { host = new URL(loginUrl).hostname; } catch { throw new Error('The sign-in page link isn’t a valid web address'); }
     if (!hostMatches(host, site)) throw new Error(`The sign-in page must be on ${site}`);
   }
-  if (input.botId && !db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(input.botId, userId)) throw new Error('Bot not found');
+  if (input.botId && !(await db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(input.botId, userId))) throw new Error('Bot not found');
   const username = input.username === undefined ? undefined : String(input.username).trim();
   const password = input.password === undefined ? undefined : String(input.password);
   if (username !== undefined && username.length > 500) throw new Error('That username is too long');
@@ -151,44 +136,49 @@ export function saveLogin(userId: string, input: LoginInput, id?: string): SiteL
   const t = now();
 
   if (id) {
-    const cur = db.prepare('SELECT * FROM site_logins WHERE id=? AND user_id=?').get(id, userId) as any;
+    const cur = await db.prepare('SELECT * FROM site_logins WHERE id=? AND user_id=?').get(id, userId) as any;
     if (!cur) throw new Error('Login not found');
-    db.prepare(`UPDATE site_logins SET bot_id=?, site=?, login_url=?, label=?, note=?,
+    await db.prepare(`UPDATE site_logins SET bot_id=?, site=?, login_url=?, label=?, note=?,
       username_enc=?, password_enc=?, totp_enc=?, updated_at=? WHERE id=?`).run(
-      input.botId, site, loginUrl, clean(input.label, 60), clean(input.note, 300),
-      username ? encryptKey(username) : cur.username_enc,
-      password ? encryptKey(password) : cur.password_enc,
-      totp === undefined ? cur.totp_enc : totp ? encryptKey(totp) : '',
-      t, id,
-    );
-    return toInfo(db.prepare('SELECT * FROM site_logins WHERE id=?').get(id));
+            input.botId, site, loginUrl, clean(input.label, 60), clean(input.note, 300),
+            username ? encryptKey(username) : cur.username_enc,
+            password ? encryptKey(password) : cur.password_enc,
+            totp === undefined ? cur.totp_enc : totp ? encryptKey(totp) : '',
+            t, id,
+          );
+    return toInfo(await db.prepare('SELECT * FROM site_logins WHERE id=?').get(id));
   }
   if (!username) throw new Error('Enter the username or email');
   if (!password) throw new Error('Enter the password');
   const nid = newId('lgn');
-  db.prepare(`INSERT INTO site_logins(id,user_id,bot_id,site,login_url,label,username_enc,password_enc,totp_enc,note,created_at,updated_at)
+  await db.prepare(`INSERT INTO site_logins(id,user_id,bot_id,site,login_url,label,username_enc,password_enc,totp_enc,note,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    nid, userId, input.botId, site, loginUrl, clean(input.label, 60), encryptKey(username), encryptKey(password),
-    totp ? encryptKey(totp) : '', clean(input.note, 300), t, t,
-  );
-  return toInfo(db.prepare('SELECT * FROM site_logins WHERE id=?').get(nid));
+        nid, userId, input.botId, site, loginUrl, clean(input.label, 60), encryptKey(username), encryptKey(password),
+        totp ? encryptKey(totp) : '', clean(input.note, 300), t, t,
+      );
+  return toInfo(await db.prepare('SELECT * FROM site_logins WHERE id=?').get(nid));
 }
 
-export function deleteLogin(userId: string, id: string): boolean {
-  return db.prepare('DELETE FROM site_logins WHERE id=? AND user_id=?').run(id, userId).changes > 0;
+export async function deleteLogin(userId: string, id: string): Promise<boolean> {
+  return (await db.prepare('DELETE FROM site_logins WHERE id=? AND user_id=?').run(id, userId)).changes > 0;
 }
 
 /** Logins this Bot may use, most specific first (its own before shared). */
-function loginRows(userId: string, botId: string): any[] {
-  return db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY bot_id IS NULL, site').all(userId, botId) as any[];
+async function loginRows(userId: string, botId: string): Promise<any[]> {
+  const ids = await resourceBotIds(botId);
+  if (ids.length === 1) {
+    return await db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY bot_id IS NULL, site, label').all(userId, botId) as any[];
+  }
+  return await db.prepare(`SELECT * FROM site_logins WHERE user_id=? AND (bot_id IS NULL OR bot_id=? OR bot_id=?)
+    ORDER BY CASE WHEN bot_id IS NULL THEN 0 WHEN bot_id=? THEN 2 ELSE 1 END, site, label`).all(userId, ids[0], ids[1], ids[0]) as any[];
 }
 
 /**
  * Find the login to use on `host`. `site`/`id` narrow the choice when the Bot names one; a login only
  * matches if the browser's host belongs to its website.
  */
-export function loginForHost(userId: string, botId: string, host: string, pick?: { id?: string; label?: string }) {
-  const rows = loginRows(userId, botId).filter((r) => hostMatches(host, r.site));
+export async function loginForHost(userId: string, botId: string, host: string, pick?: { id?: string; label?: string }) {
+  const rows = (await loginRows(userId, botId)).filter((r) => hostMatches(host, r.site));
   // The longest (most specific) site wins: accounts.example.com over example.com.
   rows.sort((a, b) => b.site.length - a.site.length);
   const chosen = pick?.id ? rows.find((r) => r.id === pick.id)
@@ -206,22 +196,22 @@ export function loginForHost(userId: string, botId: string, host: string, pick?:
   };
 }
 
-export function markLoginUsed(id: string) {
-  db.prepare('UPDATE site_logins SET last_used_at=? WHERE id=?').run(now(), id);
+export async function markLoginUsed(id: string) {
+  await db.prepare('UPDATE site_logins SET last_used_at=? WHERE id=?').run(now(), id);
 }
 
 /** Every saved username/password for this Bot, so shell output can be masked. */
-export function loginValues(userId: string, botId: string): Map<string, string> {
+export async function loginValues(userId: string, botId: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (const r of loginRows(userId, botId)) {
+  for (const r of (await loginRows(userId, botId))) {
     out.set(`password for ${r.site}`, decryptKey(r.password_enc));
   }
   return out;
 }
 
 /** Prompt lines: which websites have saved logins. Never values. */
-export function loginPromptLines(userId: string, botId: string): string {
-  const list = listLogins(userId, botId);
+export async function loginPromptLines(userId: string, botId: string): Promise<string> {
+  const list = await listLogins(userId, botId);
   if (!list.length) return '';
   return list.map((l) => `- ${l.site}${l.label ? ` (“${l.label}”)` : ''}${l.loginUrl ? `, sign-in page ${l.loginUrl}` : ''}${l.hasTotp ? ', 2FA codes available' : ''}${l.note ? `. ${l.note}` : ''}`).join('\n');
 }
@@ -231,18 +221,18 @@ export function loginPromptLines(userId: string, botId: string): string {
 export const loginsApi = new Hono<AuthVars>();
 loginsApi.use('*', requireUser);
 
-loginsApi.get('/', (c) => c.json({ logins: listLogins(c.get('user').id) }));
+loginsApi.get('/', async (c) => c.json({ logins: await listLogins(c.get('user').id) }));
 
 loginsApi.post('/', async (c) => {
   const body = await c.req.json<LoginInput>().catch(() => ({} as LoginInput));
-  try { return c.json({ login: saveLogin(c.get('user').id, { ...body, botId: body.botId || null }) }); }
+  try { return c.json({ login: await saveLogin(c.get('user').id, { ...body, botId: body.botId || null }) }); }
   catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
 
 loginsApi.patch('/:id', async (c) => {
   const body = await c.req.json<LoginInput>().catch(() => ({} as LoginInput));
-  try { return c.json({ login: saveLogin(c.get('user').id, { ...body, botId: body.botId || null }, c.req.param('id')) }); }
+  try { return c.json({ login: await saveLogin(c.get('user').id, { ...body, botId: body.botId || null }, c.req.param('id')) }); }
   catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
 
-loginsApi.delete('/:id', (c) => c.json({ ok: deleteLogin(c.get('user').id, c.req.param('id')) }));
+loginsApi.delete('/:id', async (c) => c.json({ ok: await deleteLogin(c.get('user').id, c.req.param('id')) }));

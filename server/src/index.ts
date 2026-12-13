@@ -7,13 +7,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
 import { appEnv, env } from './env.js';
+import { db } from './db.js';
 import { api } from './routes.js';
 import { attachVncRelay } from './vnc.js';
 import { initRoutines } from './routines.js';
 import { initTriggers } from './triggers.js';
 import { initProactive } from './proactive.js';
 import { initTelegram } from './telegram.js';
-import { initSubagents } from './agent/subagents.js';
+import { initSubagents, reapIdleMultitaskHelpers } from './agent/subagents.js';
 import { initRooms } from './agent/rooms.js';
 import { checkinsApi } from './routes-proactive.js';
 import { roomsApi } from './routes-rooms.js';
@@ -21,25 +22,43 @@ import { enqueue } from './agent/loop.js';
 import { desSelfTest } from './lib/des.js';
 import { configApi } from './routes-config.js';
 import { attachmentsApi } from './attachments.js';
+import { desktopAuthApi } from './desktop-auth.js';
 import { teachApi } from './teach.js';
 import { loginsApi } from './logins.js';
 import { usageApi } from './usage.js';
 import { upgradeStaleBoxes } from './box/docker.js';
+import { attachComputerHost } from './box/host.js';
 import { providerApi } from './providers/routes.js';
 import { importApi } from './importer.js';
 import { startIdleWatcher } from './idle.js';
 import { startMemoryConsolidation } from './agent/memory.js';
+import { importSqliteOnFirstStart } from './import-sqlite.js';
+
+// A background job that fails (a timer, an event handler) is logged; it must not take the whole server down.
+process.on('unhandledRejection', (e: any) => console.error('[server] unhandled rejection:', e?.stack ?? e));
 
 if (!desSelfTest()) throw new Error('DES self-test failed');
+// An install that ran on SQLite before: its data comes over to the new database on the first start.
+await importSqliteOnFirstStart(env.dbPath);
 initSubagents();
+await reapIdleMultitaskHelpers();
 initRooms();
 // Local Docker computers made from an older image move to the current (Ubuntu) one; files are kept.
-setTimeout(() => { upgradeStaleBoxes().catch((e) => console.warn('[docker] upgrade check failed', e.message)); }, 3000).unref();
+if (process.env.LOCAL_DOCKER !== '0') setTimeout(() => { upgradeStaleBoxes().catch((e) => console.warn('[docker] upgrade check failed', e.message)); }, 3000).unref();
 
 const app = new Hono();
 // Cookie auth: reject cross-origin form/text POSTs (JSON requests already need a CORS preflight, which we never allow).
 app.use('/api/*', csrf({ origin: env.trustedOrigins }));
-app.get('/api/health', (c) => c.json({ ok: true, model: env.xaiModel }));
+// Railway's health check: the process is up and the database answers.
+app.get('/api/health', async (c) => {
+  try {
+    await db.prepare('SELECT 1 AS ok').get();
+    return c.json({ ok: true, model: env.xaiModel });
+  } catch (e: any) {
+    return c.json({ ok: false, error: 'database unavailable' }, 503);
+  }
+});
+app.route('/api/auth/desktop', desktopAuthApi);
 app.route('/api/checkins', checkinsApi);
 app.route('/api/rooms', roomsApi);
 app.route('/api/ai-provider', providerApi);
@@ -62,13 +81,30 @@ const server = serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (
 if (!env.allowedEmails.length && !env.openSignup) console.warn('[auth] ALLOWED_EMAILS is not set and SERVER_URL is not localhost: new sign-ups are disabled.');
 if (env.devLoginRequested && !env.devLogin) console.warn('[auth] DEV_LOGIN=1 ignored: dev sign-in only works when HOST is loopback and SERVER_URL is a localhost URL.');
 attachVncRelay(server as unknown as Server);
+attachComputerHost(server as unknown as Server);
 // TEAMMATES_NO_SCHEDULER=1 for extra dev/test servers sharing a database copy, so routines and triggers don't fire twice.
 if (appEnv('NO_SCHEDULER') !== '1') {
-  initRoutines(enqueue);
+  await initRoutines(enqueue);
   void initTriggers(enqueue);
-initProactive(enqueue);
+await initProactive(enqueue);
   // Telegram polling too: two servers reading one bot's updates conflict (Telegram allows one reader).
-  initTelegram();
+  await initTelegram();
 } else console.log('[teammates] scheduler disabled (TEAMMATES_NO_SCHEDULER=1)');
 startIdleWatcher();
 startMemoryConsolidation();
+
+// Graceful shutdown
+// Railway sends SIGTERM on every deploy. Stop taking requests, close the database pool, then exit.
+// Turns cut off mid-way are picked up again on the next start (agent/recovery.ts).
+let stopping = false;
+const shutdown = async (signal: string) => {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[teammates] ${signal} received, shutting down...`);
+  setTimeout(() => process.exit(0), 10_000).unref();
+  server.close();
+  await db.close().catch(() => {});
+  process.exit(0);
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

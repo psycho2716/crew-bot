@@ -45,6 +45,10 @@ export interface Bot {
   voice: string;
   voiceSpeed: number;
   voiceLanguage: string;
+  /** When on, new user messages while this Bot is mid-turn start as parallel subagents instead of waiting in line. */
+  multitask: boolean;
+  /** Sidebar department this Bot is listed under, or null. */
+  department: string | null;
   generation: number;
   unread: number;
   lastPreview: string | null;
@@ -145,8 +149,12 @@ export type CardBody =
       card: 'question';
       question: string;
       options: string[];
+      /** Typed answers on the card. A free-text choice such as "Something else" is also shown as a field. */
+      fields?: { label: string; placeholder?: string }[];
       status: 'pending' | 'answered' | 'dismissed';
       answer?: string;
+      /** Set when a helper asked: the card lives on the parent, the answer goes back to this bot. */
+      forBotId?: string;
     }
   | {
       type: 'card';
@@ -156,6 +164,8 @@ export type CardBody =
       logo?: string;
       reason: string;
       status: 'pending' | 'connected' | 'skipped';
+      /** Set when a helper asked: the card lives on the parent, the follow-up goes back to this bot. */
+      forBotId?: string;
     }
   | {
       type: 'card';
@@ -184,7 +194,7 @@ export type CardBody =
 
 export interface EventBody {
   type: 'event';
-  event: 'routine-created' | 'routine-updated' | 'routine-run' | 'task-changed' | 'bot-message' | 'conversation-cleared' | 'computer' | 'voice-call' | 'imported';
+  event: 'routine-created' | 'routine-updated' | 'routine-run' | 'task-changed' | 'bot-message' | 'conversation-cleared' | 'computer' | 'voice-call' | 'imported' | 'subagent-started';
   text: string;
   ref?: string;
   /** voice-call only: the call record (set on the end-of-call row). */
@@ -215,6 +225,8 @@ export interface LiveState {
   activity: { kind: ActivityKind; detail?: string; since: number } | null;
   awaiting: { reason: string; since: number } | null;
   startedAt: number | null;
+  /** When this state is a group chat, the member who is actually working. */
+  actorBotId?: string | null;
 }
 
 export interface Routine {
@@ -226,7 +238,7 @@ export interface Task { id: string; botId: string; title: string; state: 'workin
 
 export interface Memory { id: string; botId: string; text: string; createdAt: number; source?: 'chat' | 'learned' }
 
-export interface Skill { id: string; botId: string; name: string; description: string; body: string; createdAt: number; updatedAt: number }
+export interface Skill { id: string; botId: string; name: string; description: string; body: string; createdAt: number; updatedAt: number; /** Built into the app for every Bot: read-only. */ builtin?: boolean }
 
 export interface LibraryFile { name: string; size: number; modifiedAt: number; isDir: boolean }
 
@@ -239,9 +251,14 @@ export interface ComputerState {
   screens: { botId: string; screenId: string }[];
 }
 
+/** Connected-app permission. `default` means no saved row: ask before changes. */
+export type AppPermission = 'default' | 'always_allow' | 'ask' | 'blocked';
+
 export interface Toolkit {
   slug: string; name: string; logo?: string; description?: string; categories: string[];
   managedAuth: boolean; noAuth: boolean; connected: boolean;
+  /** Saved permission for a connected app. Omitted on the marketplace catalog. */
+  permission?: AppPermission;
 }
 
 /** Server-sent events on GET /api/events */
@@ -252,6 +269,7 @@ export type ServerEvent =
   | { type: 'live'; state: LiveState }
   | { type: 'roster' }
   | { type: 'bot'; bot: Bot }
+  | { type: 'bot-removed'; botId: string }
   | { type: 'computer'; state: ComputerState }
   | { type: 'routines'; botId: string }
   | { type: 'tasks'; botId: string }

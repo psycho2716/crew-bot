@@ -16,17 +16,17 @@ export function hashPick<T>(id: string, list: T[]): T {
 /** Most Bots one account can have (group chats not counted), so a Bot can't create them without end. */
 export const MAX_BOTS = 50;
 
-export function botCount(userId: string): number {
-  return (db.prepare("SELECT COUNT(*) AS n FROM bots WHERE user_id=? AND COALESCE(kind,'bot')<>'room'").get(userId) as any).n;
+export async function botCount(userId: string): Promise<number> {
+  return (await db.prepare("SELECT COUNT(*) AS n FROM bots WHERE user_id=? AND COALESCE(kind,'bot')<>'room' AND COALESCE(hidden,0)=0").get(userId) as any).n;
 }
 
-export function createBot(userId: string, b: { name: string; label?: string; description?: string; instructions?: string; avatarShape?: string; avatarColor?: string; mode?: string; isPrimary?: boolean }) {
+export async function createBot(userId: string, b: { name: string; label?: string; description?: string; instructions?: string; avatarShape?: string; avatarColor?: string; mode?: string; isPrimary?: boolean }) {
   const id = newId('bot');
   const shape = SHAPES.includes(b.avatarShape as AvatarShape) ? b.avatarShape : hashPick(id, SHAPES.slice(0, 13));
   const color = COLORS.includes(b.avatarColor as AvatarColor) ? b.avatarColor : hashPick(id, COLORS.filter((c) => c !== 'black'));
-  db.prepare(
-    'INSERT INTO bots(id,user_id,name,label,description,instructions,avatar_shape,avatar_color,mode,is_primary,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-  ).run(id, userId, b.name.trim().slice(0, 60) || 'New Bot', b.label ?? '', b.description ?? '', b.instructions ?? '', shape, color, b.mode === 'teammate' ? 'teammate' : 'personal', b.isPrimary ? 1 : 0, now(), now());
+  await db.prepare(
+        'INSERT INTO bots(id,user_id,name,label,description,instructions,avatar_shape,avatar_color,mode,is_primary,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(id, userId, b.name.trim().slice(0, 60) || 'New Bot', b.label ?? '', b.description ?? '', b.instructions ?? '', shape, color, b.mode === 'teammate' ? 'teammate' : 'personal', b.isPrimary ? 1 : 0, now(), now());
   hub.emit(userId, { type: 'roster' });
-  return getBot(id)!;
+  return (await getBot(id))!;
 }

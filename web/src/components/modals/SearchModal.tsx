@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BotAvatarFor } from '../../avatar/BotAvatar';
-import { displayName, useStore } from '../../store';
+import { displayName, isHelperBot, useStore } from '../../store';
 import { Icon } from '../Icon';
 import { Modal } from './Modal';
 
 export function SearchModal() {
-  const bots = useStore((s) => s.bots);
+  const bots = useStore((s) => s.bots).filter((b) => !isHelperBot(b));
   const setModal = useStore((s) => s.setModal);
   const selectBot = useStore((s) => s.selectBot);
   const [q, setQ] = useState('');

@@ -11,18 +11,7 @@ import { presetById, type ApiStyle } from './presets.js';
  * never sent back to the browser.
  */
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS ai_providers (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  preset TEXT NOT NULL,
-  base_url TEXT NOT NULL,
-  api TEXT NOT NULL,
-  model TEXT NOT NULL,
-  vision INTEGER NOT NULL DEFAULT 1,
-  key_enc TEXT,
-  updated_at INTEGER NOT NULL
-);
-`);
+// Schema: server/migrations.
 
 // ---------- key encryption ----------
 
@@ -164,8 +153,8 @@ export function serverDefault(): ResolvedProvider | null {
   return buildProvider({ preset: 'xai', baseURL: 'https://api.x.ai/v1', api: 'responses', model: env.xaiModel, vision: true, apiKey: env.xaiKey });
 }
 
-export function getProviderRow(userId: string): any | null {
-  return (db.prepare('SELECT * FROM ai_providers WHERE user_id=?').get(userId) as any) ?? null;
+export async function getProviderRow(userId: string): Promise<any | null> {
+  return (await db.prepare('SELECT * FROM ai_providers WHERE user_id=?').get(userId) as any) ?? null;
 }
 
 export function storedKey(row: any): string {
@@ -173,8 +162,8 @@ export function storedKey(row: any): string {
 }
 
 /** The provider a user's Bots talk to. Throws a readable error if none is usable. */
-export function providerFor(userId: string): ResolvedProvider {
-  const row = getProviderRow(userId);
+export async function providerFor(userId: string): Promise<ResolvedProvider> {
+  const row = await getProviderRow(userId);
   if (row) {
     return buildProvider({ preset: row.preset, baseURL: row.base_url, api: row.api === 'responses' ? 'responses' : 'chat', model: row.model, vision: !!row.vision, apiKey: storedKey(row) || (row.preset === 'xai' ? env.xaiKey : '') });
   }
@@ -183,14 +172,14 @@ export function providerFor(userId: string): ResolvedProvider {
   return d;
 }
 
-export function saveProvider(userId: string, p: Omit<ProviderInput, 'apiKey'> & { apiKey?: string }) {
-  const cur = getProviderRow(userId);
+export async function saveProvider(userId: string, p: Omit<ProviderInput, 'apiKey'> & { apiKey?: string }) {
+  const cur = await getProviderRow(userId);
   const keyEnc = p.apiKey === undefined ? cur?.key_enc ?? null : p.apiKey ? encryptKey(p.apiKey) : null;
-  db.prepare(`INSERT INTO ai_providers(user_id,preset,base_url,api,model,vision,key_enc,updated_at) VALUES (?,?,?,?,?,?,?,?)
+  await db.prepare(`INSERT INTO ai_providers(user_id,preset,base_url,api,model,vision,key_enc,updated_at) VALUES (?,?,?,?,?,?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET preset=excluded.preset, base_url=excluded.base_url, api=excluded.api, model=excluded.model, vision=excluded.vision, key_enc=excluded.key_enc, updated_at=excluded.updated_at`)
-    .run(userId, p.preset, p.baseURL, p.api, p.model, p.vision ? 1 : 0, keyEnc, now());
+        .run(userId, p.preset, p.baseURL, p.api, p.model, p.vision ? 1 : 0, keyEnc, now());
 }
 
-export function clearProvider(userId: string) {
-  db.prepare('DELETE FROM ai_providers WHERE user_id=?').run(userId);
+export async function clearProvider(userId: string) {
+  await db.prepare('DELETE FROM ai_providers WHERE user_id=?').run(userId);
 }

@@ -1,6 +1,6 @@
 # Plan: desktop and mobile apps, with the server on Railway
 
-Status: proposal. Nothing here is built yet.
+Status: superseded by [ARCHITECTURE-24-7.md](ARCHITECTURE-24-7.md) (Supabase database, local computers on the desktop app). Kept for reference.
 
 ## The shape in one picture
 

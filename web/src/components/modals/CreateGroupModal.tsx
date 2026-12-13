@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { BotAvatarFor } from '../../avatar/BotAvatar';
 import { api } from '../../lib/api';
-import { useStore } from '../../store';
+import { isHelperBot, useStore } from '../../store';
 import { Icon } from '../Icon';
 import { Modal } from './Modal';
 
@@ -9,7 +9,7 @@ import { Modal } from './Modal';
 export function CreateGroupModal() {
   const setModal = useStore((s) => s.setModal);
   const allBots = useStore((s) => s.bots);
-  const bots = allBots.filter((b) => b.kind !== 'room');
+  const bots = allBots.filter((b) => b.kind !== 'room' && !isHelperBot(b));
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);

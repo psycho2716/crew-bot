@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AttachmentRef, Bot, LiveState, MessageBody, Reaction, Row, ToolCallBody } from '@shared/types';
+import type { AttachmentRef, Bot, LiveState, MessageBody, Reaction, Row } from '@shared/types';
 import { api } from '../lib/api';
 import { useEmojiPrefs } from '../lib/emojiPrefs';
 import { firstEmoji } from '@shared/emoji';
@@ -9,19 +9,21 @@ import { useStore } from '../store';
 import { ActivityLine } from './ActivityLine';
 import { CardRow } from './cards/Cards';
 import { Icon } from './Icon';
+import { FileViewer } from './FileViewer';
 import { Markdown } from './Markdown';
+import { MentionInline } from './MentionText';
+import { sentBlocks, sentOnly } from '../lib/botThread';
 import { jumpToMessage, useReply } from '../lib/reply';
 
 type Item =
   | { kind: 'divider'; key: string; ts: number }
   | { kind: 'group'; key: string; side: 'left' | 'right'; from?: MessageBody['from']; rows: Row[] }
-  | { kind: 'steps'; key: string; rows: Row[] }
   | { kind: 'row'; key: string; row: Row };
 
 const DIVIDER_GAP = 60 * 60 * 1000;
 const GROUP_GAP = 5 * 60 * 1000;
 
-/** Turns rows into render items: date dividers, grouped bubbles, collapsed tool-call steps, cards, events. */
+/** Turns rows into render items: date dividers, grouped bubbles, cards, events. Tool steps stay out of the chat. */
 function buildItems(rows: Row[]): Item[] {
   const items: Item[] = [];
   let prevTs = 0;
@@ -30,12 +32,7 @@ function buildItems(rows: Row[]): Item[] {
     prevTs = row.createdAt;
     const last = items[items.length - 1];
     const b = row.body;
-    if (b.type === 'tool-call') {
-      if (b.name === 'react') continue; // the reaction itself shows on the message
-      if (last?.kind === 'steps') last.rows.push(row);
-      else items.push({ kind: 'steps', key: `s${row.seq}`, rows: [row] });
-      continue;
-    }
+    if (b.type === 'tool-call') continue;
     if (b.type === 'message') {
       if (!b.text && !b.streaming && !b.attachments?.length) continue;
       const side = b.role === 'user' && (!b.from || b.from.kind === 'voice') ? 'right' : 'left';
@@ -66,30 +63,33 @@ function fileSize(n: number) {
 function Attachments({ items }: { items: AttachmentRef[] }) {
   const images = items.filter((a) => /^image\/(png|jpe?g|gif|webp)$/.test(a.mime));
   const files = items.filter((a) => !images.includes(a));
+  const [viewing, setViewing] = useState<AttachmentRef | null>(null);
   return (
     <div className="bubble__files">
+      {viewing && <FileViewer file={{ kind: 'sent', id: viewing.id, name: viewing.name, mime: viewing.mime, size: viewing.size }} onClose={() => setViewing(null)} />}
       {images.length > 0 && (
         <div className="bubble__images">
           {images.map((a) => (
-            <a key={a.id} href={`/api/attachments/${a.id}`} target="_blank" rel="noreferrer" title={a.name}>
+            <button key={a.id} type="button" onClick={() => setViewing(a)} title={a.name} aria-label={`View ${a.name}`}>
               <img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" />
-            </a>
+            </button>
           ))}
         </div>
       )}
       {files.map((a) => (
-        <a key={a.id} className="file-chip" href={`/api/attachments/${a.id}?download`} title={`Download ${a.name}`}>
+        <button key={a.id} type="button" className="file-chip" onClick={() => setViewing(a)} title={`View ${a.name}`}>
           <Icon name="file" size={14} opacity={0.66} />
           <span className="file-chip__name">{a.name}</span>
           <span className="file-chip__size">{fileSize(a.size)}</span>
-        </a>
+        </button>
       ))}
     </div>
   );
 }
 
-const Bubble = memo(function Bubble({ row, side, pos, botId, botName }: { row: Row; side: 'left' | 'right'; pos: string; botId: string; botName: string }) {
+const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: { row: Row; side: 'left' | 'right'; pos: string; botId: string; botName: string; quiet?: boolean }) {
   const b = row.body as MessageBody;
+  if (b.role === 'assistant' && !b.from && b.text && !b.streaming && sentOnly(b.text)) return null;
   const canReply = !b.streaming && !!(b.text || b.attachments?.length);
   const reply = () => {
     const full = (b.text || (b.attachments ?? []).map((a) => a.name).join(', ')).trim();
@@ -109,7 +109,7 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName }: { row: R
         {b.replyTo && (
           <button type="button" className="bubble__quote" title="Show the message this replies to" onClick={() => jumpToMessage(b.replyTo!.seq)}>
             <span className="bubble__quote-name">{b.replyTo.name}</span>
-            <span className="bubble__quote-text">{b.replyTo.text}</span>
+            <span className="bubble__quote-text"><MentionInline text={b.replyTo.text} /></span>
           </button>
         )}
         {b.attachments && b.attachments.length > 0 && <Attachments items={b.attachments} />}
@@ -132,7 +132,7 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName }: { row: R
       {b.reactions && b.reactions.length > 0 && <Reactions list={b.reactions} onToggle={react} />}
       </div>
       <span className="bubble__meta">
-        {canReply && (
+        {!quiet && canReply && (
           <span className="react-anchor">
             <button type="button" className="bubble__reply" onClick={() => setPicking(!picking)} aria-label="React to this message" aria-expanded={picking} title="React">
               <Icon name="react" size={14} />
@@ -140,7 +140,7 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName }: { row: R
             {picking && <EmojiPicker mine={(b.reactions ?? []).filter((r) => r.by === 'user').map((r) => r.emoji)} onPick={react} onClose={() => setPicking(false)} />}
           </span>
         )}
-        {canReply && (
+        {!quiet && canReply && (
           <button type="button" className="bubble__reply" onClick={reply} aria-label="Reply to this message" title="Reply">
             <Icon name="reply" size={14} />
           </button>
@@ -154,8 +154,8 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName }: { row: R
 /** Plain text with each "[secret NAME]" shown as a lock pill. */
 function WithSecrets({ text }: { text: string }) {
   const parts = text.split(/\[secret ([A-Z0-9_]+)\]/);
-  if (parts.length === 1) return <>{text}</>;
-  return <>{parts.map((p, i) => (i % 2 ? <span key={i} className="secret-pill" title={`Kept private as ${p}`}><Icon name="lock" size={11} />{p}</span> : p))}</>;
+  if (parts.length === 1) return <MentionInline text={text} />;
+  return <>{parts.map((p, i) => (i % 2 ? <span key={i} className="secret-pill" title={`Kept private as ${p}`}><Icon name="lock" size={11} />{p}</span> : <MentionInline key={i} text={p} />))}</>;
 }
 
 const QUICK = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '🔥', '👀', '✅', '💯', '👏'];
@@ -280,49 +280,65 @@ function SenderLabel({ from }: { from: NonNullable<MessageBody['from']> }) {
   );
 }
 
-function Steps({ rows, hideRunning }: { rows: Row[]; hideRunning: boolean }) {
-  const [open, setOpen] = useState(false);
-  const calls = rows.map((r) => r.body as ToolCallBody);
-  const visible = hideRunning ? calls.filter((c) => c.status !== 'running') : calls;
-  if (!visible.length) return null;
-  const n = visible.length;
+/** One centered "Messaged {name}" control per bot a message was handed to. The body stays out of this chat. */
+function MessagedLines({ text, refId, onOpen }: { text: string; refId?: string; onOpen?: (peer: { id: string; name: string }) => void }) {
+  const blocks = sentBlocks(text) ?? [];
+  const refBot = useStore((s) => (refId ? s.bots.find((b) => b.id === refId) : undefined));
   return (
-    <div className={`steps${open ? ' is-open' : ''}`}>
-      <button type="button" className="steps__toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
-        {n} {n === 1 ? 'step' : 'steps'}
-        <Icon name="chev_down" size={10} opacity={0.66} className="steps__chev" />
-      </button>
-      {open && (
-        <ul className="steps__list">
-          {visible.map((c) => (
-            <li key={c.callId} className={`step is-${c.status}`}>
-              <span className="step__dot" />
-              <span className="step__label">{c.label}</span>
-              {c.summary && <span className="step__summary">{c.summary}</span>}
-              {c.status === 'error' && <span className="step__summary">Failed</span>}
-              {c.status === 'denied' && <span className="step__summary">Not allowed</span>}
-              {c.screenshot && <img className="step__shot" src={c.screenshot} alt="" />}
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className="bot-pings">
+      {blocks.map((block, i) => {
+        const id = blocks.length === 1 || refBot?.name === block.name ? refId : undefined;
+        return <MessagedLine key={`${block.name}-${i}`} name={block.name} botId={id} onOpen={onOpen} />;
+      })}
     </div>
   );
 }
 
-function SystemRow({ row }: { row: Row }) {
+function MessagedLine({ name, botId, onOpen }: { name: string; botId?: string; onOpen?: (peer: { id: string; name: string }) => void }) {
+  const bot = useStore((s) => s.bots.find((b) => (botId ? b.id === botId : b.name === name)));
+  const id = bot?.id ?? botId;
+  const label = bot?.name ?? name;
+  return (
+    <button
+      type="button"
+      className="bot-ping"
+      disabled={!id || !onOpen}
+      onClick={() => { if (id) onOpen?.({ id, name: label }); }}
+      aria-label={id && onOpen ? `Messaged ${label}. Open conversation` : `Messaged ${label}`}
+    >
+      <span>Messaged</span>
+      {bot ? <BotAvatarFor bot={bot} size={16} /> : <BotAvatar shape="blob" color="gray" size={16} />}
+      <span className="bot-ping__name">{label}</span>
+    </button>
+  );
+}
+
+function SystemRow({ row, onOpenThread }: { row: Row; onOpenThread?: (peer: { id: string; name: string }) => void }) {
   const b = row.body;
+  if (b.type === 'event' && b.event === 'bot-message' && sentOnly(b.text)) return <MessagedLines text={b.text} refId={b.ref} onOpen={onOpenThread} />;
   if (b.type === 'event') return <div className="system-event">{b.text}</div>;
   if (b.type === 'notice') return <div className={`notice is-${b.tone ?? 'info'}`}>{b.text}</div>;
   if (b.type === 'card') return <CardRow row={row} />;
   return null;
 }
 
-interface Props { bot: Bot; rows: Row[]; live: LiveState | undefined; loaded: boolean }
+interface Props {
+  bot: Bot;
+  rows: Row[];
+  live: LiveState | undefined;
+  loaded: boolean;
+  /** Bot-to-bot thread: same bubbles, no reply, react, or live activity. */
+  quiet?: boolean;
+  emptyHint?: string;
+  /** When false the pane is hidden; keep the scroll position for when it shows again. */
+  visible?: boolean;
+  onOpenThread?: (peer: { id: string; name: string }) => void;
+}
 
-export function Transcript({ bot, rows, live, loaded }: Props) {
+export function Transcript({ bot, rows, live, loaded, quiet, emptyHint, visible = true, onOpenThread }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const saved = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const items = useMemo(() => buildItems(rows), [rows]);
 
@@ -330,24 +346,34 @@ export function Transcript({ bot, rows, live, loaded }: Props) {
   const waiting = !running && (!!live?.awaiting || live?.activity?.kind === 'waiting_for_you');
   const last = rows[rows.length - 1];
   const streamingNow = last?.body.type === 'message' && last.body.role === 'assistant' && !!last.body.streaming;
-  const showActivity = (running && !streamingNow) || waiting;
+  const showActivity = !quiet && ((running && !streamingNow) || waiting);
 
   // Keep pinned to the bottom while new content arrives, unless the user scrolled up.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!visible || !el || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
   });
   // Jump to bottom when switching bots.
   useLayoutEffect(() => {
     stick.current = true;
+    saved.current = 0;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [bot.id]);
+  // Restore the place the user left when this transcript is shown again.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !visible || stick.current) return;
+    el.scrollTop = saved.current;
+  }, [visible]);
 
   const onScroll = () => {
+    if (!visible) return;
     const el = scrollRef.current!;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     stick.current = dist < 40;
+    saved.current = el.scrollTop;
     setShowJump(dist > 200);
   };
 
@@ -360,21 +386,19 @@ export function Transcript({ bot, rows, live, loaded }: Props) {
     <div className="transcript-wrap">
     <div className="transcript" ref={scrollRef} onScroll={onScroll}>
       <div className="transcript__col">
-        {loaded && rows.length === 0 && <EmptyChat bot={bot} />}
+        {loaded && rows.length === 0 && (emptyHint ? <div className="empty-chat"><div className="empty-chat__sub">{emptyHint}</div></div> : <EmptyChat bot={bot} />)}
         {items.map((it) => {
           switch (it.kind) {
             case 'divider':
               return <div key={it.key} className="divider">{dividerLabel(it.ts)}</div>;
-            case 'steps':
-              return <Steps key={it.key} rows={it.rows} hideRunning={running} />;
             case 'row':
-              return <SystemRow key={it.key} row={it.row} />;
+              return <SystemRow key={it.key} row={it.row} onOpenThread={onOpenThread} />;
             case 'group':
               return (
                 <div key={it.key} className={`group is-${it.side}`}>
                   {it.from && <SenderLabel from={it.from} />}
                   {it.rows.map((r, i) => (
-                    <Fragment key={r.seq}><Bubble row={r} side={it.side} pos={cornerClass(i, it.rows.length)} botId={bot.id} botName={bot.name} /></Fragment>
+                    <Fragment key={r.seq}><Bubble row={r} side={it.side} pos={cornerClass(i, it.rows.length)} botId={bot.id} botName={bot.name} quiet={quiet} /></Fragment>
                   ))}
                 </div>
               );

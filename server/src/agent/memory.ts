@@ -69,14 +69,14 @@ const usage = new Map<string, { generation: number; items: number; inputTokens: 
 /** History length right after the last compaction, to require real growth before compacting again. */
 const lastCompaction = new Map<string, { generation: number; items: number }>();
 
-export function noteUsage(botId: string, inputTokens: number, items: number) {
-  const bot = getBotRow(botId);
+export async function noteUsage(botId: string, inputTokens: number, items: number) {
+  const bot = await getBotRow(botId);
   if (bot) usage.set(botId, { generation: bot.generation, items, inputTokens });
 }
 
 /** Best estimate (in chars) of the history's size: last measured usage plus an estimate for items added since. */
-export function historySize(botId: string, items: any[]): number {
-  const bot = getBotRow(botId);
+export async function historySize(botId: string, items: any[]): Promise<number> {
+  const bot = await getBotRow(botId);
   const u = usage.get(botId);
   if (u && bot && u.generation === bot.generation && u.items <= items.length) return u.inputTokens * 4 + estimateChars(items.slice(u.items));
   return estimateChars(items);
@@ -178,14 +178,14 @@ const compactCooldown = new Map<string, number>();
  */
 export async function maybeCompact(botId: string, items: any[], opts: { force?: boolean } = {}): Promise<any[]> {
   const limit = memoryConfig.compactChars;
-  const before = historySize(botId, items);
+  const before = await historySize(botId, items);
   if (!opts.force && before <= limit) return items;
   if (!opts.force && (compactCooldown.get(botId) ?? 0) > now()) return items;
-  if (db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId)) return items; // unpaired calls; wait
+  if ((await db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId))) return items; // unpaired calls; wait
   // Don't compact again until a meaningful amount was added since the last compaction (prevents loops
   // if the compacted form itself stays over budget).
   const prev = lastCompaction.get(botId);
-  const gen = getBotRow(botId)?.generation;
+  const gen = (await getBotRow(botId))?.generation;
   if (!opts.force && prev && prev.generation === gen && prev.items <= items.length && estimateChars(items.slice(prev.items)) < limit * 0.25) return items;
 
   const split = pickSplit(items, limit, memoryConfig.keepTurns);
@@ -194,7 +194,7 @@ export async function maybeCompact(botId: string, items: any[], opts: { force?: 
   const keep = items.slice(split);
   if (!opts.force && estimateChars(old) < limit * 0.15) return items; // not worth it
 
-  const bot = getBotRow(botId);
+  const bot = await getBotRow(botId);
   const t0 = Date.now();
   let method = 'xai-compact';
   let replaced: any[];
@@ -216,17 +216,17 @@ export async function maybeCompact(botId: string, items: any[], opts: { force?: 
   }
 
   const next = [...replaced, ...keep];
-  const ok = db.transaction(() => {
+  const ok = await db.transaction(async () => {
     // Guard: history must be exactly what we compacted (nothing appended meanwhile).
-    const cur = db.prepare('SELECT COUNT(*) n FROM llm_items WHERE bot_id=? AND generation=?').get(botId, bot.generation) as any;
+    const cur = await db.prepare('SELECT COUNT(*) n FROM llm_items WHERE bot_id=? AND generation=?').get(botId, bot.generation) as any;
     if (cur.n !== items.length) return false;
-    db.prepare('DELETE FROM llm_items WHERE bot_id=? AND generation=?').run(botId, bot.generation);
+    await db.prepare('DELETE FROM llm_items WHERE bot_id=? AND generation=?').run(botId, bot.generation);
     const ins = db.prepare('INSERT INTO llm_items(bot_id,generation,idx,item) VALUES (?,?,?,?)');
-    next.forEach((it, i) => ins.run(botId, bot.generation, i, JSON.stringify(it)));
-    db.prepare('INSERT INTO compactions(bot_id,generation,method,items_before,items_after,chars_before,chars_after,created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(botId, bot.generation, method, items.length, next.length, before, estimateChars(next), now());
+    for (const [i, it] of next.entries()) await ins.run(botId, bot.generation, i, JSON.stringify(it));
+    await db.prepare('INSERT INTO compactions(bot_id,generation,method,items_before,items_after,chars_before,chars_after,created_at) VALUES (?,?,?,?,?,?,?,?)')
+            .run(botId, bot.generation, method, items.length, next.length, before, estimateChars(next), now());
     return true;
-  })();
+  });
   if (!ok) return items;
   usage.delete(botId); // indices changed; the next model call measures the compacted history
   lastCompaction.set(botId, { generation: bot.generation, items: next.length });
@@ -271,20 +271,20 @@ export interface ConsolidateResult { added: string[]; skipped: number; considere
 
 /** Extract durable facts from messages newer than the bot's last consolidation. */
 export async function consolidateBot(botId: string, opts: { upTo?: number } = {}): Promise<ConsolidateResult> {
-  const bot = getBotRow(botId);
+  const bot = await getBotRow(botId);
   if (!bot) return { added: [], skipped: 0, considered: 0 };
-  const job = db.prepare('SELECT last_consolidated_at FROM memory_jobs WHERE bot_id=?').get(botId) as any;
+  const job = await db.prepare('SELECT last_consolidated_at FROM memory_jobs WHERE bot_id=?').get(botId) as any;
   const since = job?.last_consolidated_at ?? 0;
   const upTo = opts.upTo ?? now();
-  const rows = (db.prepare("SELECT body, created_at FROM rows WHERE bot_id=? AND kind='message' AND created_at>? AND created_at<=? ORDER BY created_at DESC LIMIT 60").all(botId, since, upTo) as any[]).reverse();
-  const mark = (result: unknown, at: number) =>
-    db.prepare('INSERT INTO memory_jobs(bot_id,last_consolidated_at,last_result) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET last_consolidated_at=excluded.last_consolidated_at, last_result=excluded.last_result')
-      .run(botId, at, JSON.stringify(result));
+  const rows = (await db.prepare("SELECT body, created_at FROM rows WHERE bot_id=? AND kind='message' AND created_at>? AND created_at<=? ORDER BY created_at DESC LIMIT 60").all(botId, since, upTo) as any[]).reverse();
+  const mark = async (result: unknown, at: number) =>
+    await db.prepare('INSERT INTO memory_jobs(bot_id,last_consolidated_at,last_result) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET last_consolidated_at=excluded.last_consolidated_at, last_result=excluded.last_result')
+            .run(botId, at, JSON.stringify(result));
   const lastAt = rows.length ? rows[rows.length - 1].created_at : upTo;
 
   const msgs = rows.map((r) => JSON.parse(r.body)).filter((b) => b?.type === 'message' && b.text && !b.streaming);
   if (!msgs.some((m) => m.role === 'user' && !m.from)) {
-    mark({ added: 0, at: now(), note: 'no user messages' }, lastAt);
+    await mark({ added: 0, at: now(), note: 'no user messages' }, lastAt);
     return { added: [], skipped: 0, considered: msgs.length };
   }
   let transcript = msgs
@@ -292,7 +292,7 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
     .join('\n');
   if (transcript.length > 24_000) transcript = transcript.slice(-24_000);
 
-  const existing = (db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(botId) as any[]).map((m) => m.text as string);
+  const existing = (await db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(botId) as any[]).map((m) => m.text as string);
   const outText = await completeText(
     await backgroundProvider(bot.user_id, botId),
     CONSOLIDATE_PROMPT,
@@ -308,10 +308,10 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
   for (const text of proposed.slice(0, 8)) {
     const t = text.slice(0, 300);
     if ([...existing, ...added].some((e) => similar(e, t))) { skipped++; continue; }
-    ins.run(newId('mem'), botId, t, now());
+    await ins.run(newId('mem'), botId, t, now());
     added.push(t);
   }
-  mark({ added: added.length, skipped, at: now() }, lastAt);
+  await mark({ added: added.length, skipped, at: now() }, lastAt);
   if (added.length) {
     console.log(`[memory] consolidated ${bot.name} (${botId}): +${added.length} (skipped ${skipped} duplicates)`);
     hub.emit(bot.user_id, { type: 'memories', botId });
@@ -322,9 +322,9 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
 const consolidating = new Set<string>();
 
 /** Bots whose newest message is older than the idle window and newer than their last consolidation. */
-export function botsDueForConsolidation(idleMs: number, at = now()): { botId: string; lastAt: number }[] {
-  const rows = db.prepare(`
-    SELECT r.bot_id, MAX(r.created_at) AS last_at, COALESCE(j.last_consolidated_at, 0) AS done_at
+export async function botsDueForConsolidation(idleMs: number, at = now()): Promise<{ botId: string; lastAt: number }[]> {
+  const rows = await db.prepare(`
+    SELECT r.bot_id, MAX(r.created_at) AS last_at, MAX(COALESCE(j.last_consolidated_at, 0)) AS done_at
     FROM rows r LEFT JOIN memory_jobs j ON j.bot_id = r.bot_id
     WHERE r.kind = 'message'
     GROUP BY r.bot_id
@@ -335,9 +335,9 @@ export function botsDueForConsolidation(idleMs: number, at = now()): { botId: st
 export function startMemoryConsolidation() {
   const idleMs = memoryConfig.consolidateIdleMin * 60_000;
   const sweep = async () => {
-    for (const { botId, lastAt } of botsDueForConsolidation(idleMs)) {
+    for (const { botId, lastAt } of (await botsDueForConsolidation(idleMs))) {
       if (consolidating.has(botId) || getLive(botId).isRunning) continue;
-      if (db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId)) continue;
+      if ((await db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId))) continue;
       consolidating.add(botId);
       try { await consolidateBot(botId, { upTo: lastAt }); }
       catch (e: any) { console.warn(`[memory] consolidation failed for ${botId}: ${e?.message ?? e}`); }
@@ -355,11 +355,11 @@ export function startMemoryConsolidation() {
 // ---------------------------------------------------------------------------
 
 /** Most relevant (keyword overlap with recent user messages) and most recent memories, within a character budget. */
-export function memoriesForPrompt(botId: string, budget = memoryConfig.promptMemoryChars): { lines: string[]; omitted: number } {
-  const all = db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 500').all(botId) as any[];
+export async function memoriesForPrompt(botId: string, budget = memoryConfig.promptMemoryChars): Promise<{ lines: string[]; omitted: number }> {
+  const all = await db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 500').all(botId) as any[];
   if (!all.length) return { lines: [], omitted: 0 };
-  const bot = getBotRow(botId);
-  const recent = (db.prepare("SELECT body FROM rows WHERE bot_id=? AND generation=? AND kind='message' ORDER BY seq DESC LIMIT 12").all(botId, bot.generation) as any[])
+  const bot = await getBotRow(botId);
+  const recent = (await db.prepare("SELECT body FROM rows WHERE bot_id=? AND generation=? AND kind='message' ORDER BY seq DESC LIMIT 12").all(botId, bot.generation) as any[])
     .map((r) => JSON.parse(r.body))
     .filter((b) => b.role === 'user')
     .slice(0, 3)

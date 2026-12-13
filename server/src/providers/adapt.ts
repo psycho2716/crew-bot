@@ -116,7 +116,14 @@ export function toChatMessages(items: any[], vision: boolean): any[] {
       assistant = { role: 'assistant', content: typeof t === 'string' ? t : textOfParts(t) };
     } else if (role === 'system' || role === 'developer') {
       flushAssistant();
-      msgs.push({ role: 'system', content: typeof it.content === 'string' ? it.content : textOfParts(it.content ?? []) });
+      const content = typeof it.content === 'string' ? it.content : textOfParts(it.content ?? []);
+      // Many chat templates and APIs (Mistral, Qwen, some vLLM/NIM models) reject a system message that
+      // isn't first. Fold later ones into the leading system message instead.
+      if (msgs.length && msgs.some((m) => m.role !== 'system')) {
+        const head = msgs[0]?.role === 'system' ? msgs[0] : null;
+        if (head) head.content = `${head.content}\n\n${content}`;
+        else msgs.unshift({ role: 'system', content });
+      } else msgs.push({ role: 'system', content });
     } else {
       flushAssistant();
       msgs.push({ role: 'user', content: chatContent(it.content, vision) });
@@ -190,20 +197,20 @@ export async function streamChat(
 /** Ask the provider for plain text. Used for summaries and memory extraction. */
 export async function completeText(p: ResolvedProvider, system: string, user: string, opts: { json?: { name: string; schema: any }; meter?: { userId?: string; botId?: string }; timeoutMs?: number } = {}): Promise<string> {
   const reqOpts = opts.timeoutMs ? { timeout: opts.timeoutMs, maxRetries: 0 } : undefined;
-  const meter = (u: any, inKey: string, outKey: string) => {
-    if (opts.meter) recordUsage({ ...opts.meter, kind: 'background', provider: p.preset, model: p.model, inputTokens: u?.[inKey], outputTokens: u?.[outKey] });
+  const meter = async (u: any, inKey: string, outKey: string) => {
+    if (opts.meter) await recordUsage({ ...opts.meter, kind: 'background', provider: p.preset, model: p.model, inputTokens: u?.[inKey], outputTokens: u?.[outKey] });
   };
   if (p.api === 'responses') {
     const body: any = { model: p.model, input: [{ role: 'system', content: system }, { role: 'user', content: user }], store: false };
     if (p.isXai || p.preset === 'openai') body.reasoning = { effort: 'low' };
     if (opts.json) body.text = { format: { type: 'json_schema', name: opts.json.name, schema: opts.json.schema, strict: true } };
     const res: any = await p.client.responses.create(body, reqOpts);
-    meter(res.usage, 'input_tokens', 'output_tokens');
+    await meter(res.usage, 'input_tokens', 'output_tokens');
     return String(res.output_text ?? '').trim();
   }
   const sys = opts.json ? `${system}\n\nReply with only a JSON object that matches this JSON schema, no other text:\n${JSON.stringify(opts.json.schema)}` : system;
   const res: any = await p.client.chat.completions.create({ model: p.model, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }, reqOpts);
-  meter(res.usage, 'prompt_tokens', 'completion_tokens');
+  await meter(res.usage, 'prompt_tokens', 'completion_tokens');
   let out = String(res.choices?.[0]?.message?.content ?? '').trim();
   // Reasoning models on some hosts put their thinking inline.
   out = out.replace(/<think>[\s\S]*?<\/think>/g, '').trim();

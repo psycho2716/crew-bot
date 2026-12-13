@@ -282,7 +282,7 @@ const CONVERT_SCHEMA = {
 /** Parse whatever the user pasted. Prose replies (no JSON) are converted by the user's AI provider. */
 export async function parseExports(userId: string, text: string): Promise<{ bots: ImportBot[]; errors: string[] }> {
   const errors: string[] = [];
-  const tz = getUser(userId)?.timezone || 'UTC';
+  const tz = (await getUser(userId))?.timezone || 'UTC';
   let raws: any[] = [];
   // A whole export file (or a pasted one without fences) is read as-is: its skills often contain ``` fences.
   const whole = text.trim();
@@ -299,7 +299,7 @@ export async function parseExports(userId: string, text: string): Promise<{ bots
     // The Bot answered in plain text: let the user's model map it onto the export format.
     try {
       const out = await completeText(
-        providerFor(userId),
+        await providerFor(userId),
         `Convert a Grok Bot's description of itself into JSON for import. Output {"bots":[...]} where each item follows this format exactly:\n${EXPORT_PROMPT.slice(EXPORT_PROMPT.indexOf('{'), EXPORT_PROMPT.indexOf('Rules:'))}\nCopy instructions and skill text word for word; never invent anything that isn't in the text. Never include secret values.`,
         text.slice(0, 60_000),
         { json: { name: 'grok_bot_import', schema: CONVERT_SCHEMA }, timeoutMs: 120_000 },
@@ -336,72 +336,58 @@ async function matchApps(bots: ImportBot[]) {
 
 // ---------- setup checklist ----------
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS import_setup (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL,
-  title TEXT NOT NULL,
-  detail TEXT NOT NULL DEFAULT '{}',
-  status TEXT NOT NULL DEFAULT 'pending',
-  sort INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS import_setup_bot ON import_setup(bot_id, status);
-`);
+// Schema: server/migrations.
 
 export type SetupKind = 'app' | 'credential' | 'routine_event' | 'routine_fix' | 'file' | 'note';
 export interface SetupItem { id: string; botId: string; kind: SetupKind; title: string; detail: any; status: 'pending' | 'done' | 'skipped' }
 
-function addSetup(userId: string, botId: string, kind: SetupKind, title: string, detail: object, sort: number) {
-  db.prepare('INSERT INTO import_setup(id,user_id,bot_id,kind,title,detail,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(newId('setup'), userId, botId, kind, title.slice(0, 200), JSON.stringify(detail), sort, now(), now());
+async function addSetup(userId: string, botId: string, kind: SetupKind, title: string, detail: object, sort: number) {
+  await db.prepare('INSERT INTO import_setup(id,user_id,bot_id,kind,title,detail,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(newId('setup'), userId, botId, kind, title.slice(0, 200), JSON.stringify(detail), sort, now(), now());
 }
 
 const toItem = (r: any): SetupItem => ({ id: r.id, botId: r.bot_id, kind: r.kind, title: r.title, detail: JSON.parse(r.detail || '{}'), status: r.status });
 
 export async function setupItems(userId: string, botId?: string): Promise<SetupItem[]> {
   const rows = (botId
-    ? db.prepare('SELECT * FROM import_setup WHERE user_id=? AND bot_id=? ORDER BY sort, created_at').all(userId, botId)
-    : db.prepare('SELECT * FROM import_setup WHERE user_id=? ORDER BY bot_id, sort, created_at').all(userId)) as any[];
+    ? (await db.prepare('SELECT * FROM import_setup WHERE user_id=? AND bot_id=? ORDER BY sort, created_at').all(userId, botId))
+    : (await db.prepare('SELECT * FROM import_setup WHERE user_id=? ORDER BY bot_id, sort, created_at').all(userId))) as any[];
   const items = rows.map(toItem);
-  reuseSaved(userId, items);
+  await reuseSaved(userId, items);
   // App steps finish themselves once the app is connected (here or anywhere else in the app).
   const pendingApps = items.filter((i) => i.kind === 'app' && i.status === 'pending' && i.detail.slug);
   if (pendingApps.length) {
     const connected = await connectedToolkits(userId).catch(() => new Set<string>());
-    for (const i of pendingApps) if (connected.has(i.detail.slug)) { i.status = 'done'; setStatus(userId, i.id, 'done'); }
+    for (const i of pendingApps) if (connected.has(i.detail.slug)) { i.status = 'done'; await setStatus(userId, i.id, 'done'); }
   }
   return items;
 }
 
 /** Finish key and login steps the user already answered for another Bot (or saved by hand). */
-function reuseSaved(userId: string, items: SetupItem[]) {
+async function reuseSaved(userId: string, items: SetupItem[]) {
   for (const i of items) {
     if (i.status !== 'pending') continue;
-    const r = reuseForStep(userId, i.botId, i.kind, i.detail);
+    const r = await reuseForStep(userId, i.botId, i.kind, i.detail);
     if (r) {
       i.status = 'done';
       i.detail = { ...i.detail, reused: r };
-      db.prepare("UPDATE import_setup SET status='done', detail=?, updated_at=? WHERE id=? AND user_id=?").run(JSON.stringify(i.detail), now(), i.id, userId);
+      await db.prepare("UPDATE import_setup SET status='done', detail=?, updated_at=? WHERE id=? AND user_id=?").run(JSON.stringify(i.detail), now(), i.id, userId);
       continue;
     }
     // "I don't have it" for the same key on another Bot carries over, so it isn't asked again.
-    const prev = skippedElsewhere(userId, i);
+    const prev = await skippedElsewhere(userId, i);
     if (prev) {
       i.status = 'skipped';
       i.detail = { ...i.detail, carried: prev };
-      db.prepare("UPDATE import_setup SET status='skipped', detail=?, updated_at=? WHERE id=? AND user_id=?").run(JSON.stringify(i.detail), now(), i.id, userId);
+      await db.prepare("UPDATE import_setup SET status='skipped', detail=?, updated_at=? WHERE id=? AND user_id=?").run(JSON.stringify(i.detail), now(), i.id, userId);
     }
   }
 }
 
 /** The Bot where the user already said they don't have this key or login, if any. */
-function skippedElsewhere(userId: string, i: SetupItem): string | null {
+async function skippedElsewhere(userId: string, i: SetupItem): Promise<string | null> {
   if (i.kind !== 'credential' || i.detail.noReuse) return null;
-  const rows = db.prepare("SELECT s.detail, s.kind, b.name FROM import_setup s JOIN bots b ON b.id=s.bot_id WHERE s.user_id=? AND s.bot_id<>? AND s.status='skipped' AND s.kind='credential'").all(userId, i.botId) as any[];
+  const rows = await db.prepare("SELECT s.detail, s.kind, b.name FROM import_setup s JOIN bots b ON b.id=s.bot_id WHERE s.user_id=? AND s.bot_id<>? AND s.status='skipped' AND s.kind='credential'").all(userId, i.botId) as any[];
   const env = String(i.detail.envName ?? '').toUpperCase();
   for (const r of rows) {
     const d = JSON.parse(r.detail || '{}');
@@ -412,34 +398,33 @@ function skippedElsewhere(userId: string, i: SetupItem): string | null {
   return null;
 }
 
-function setStatus(userId: string, id: string, status: SetupItem['status']) {
-  return db.prepare('UPDATE import_setup SET status=?, updated_at=? WHERE id=? AND user_id=?').run(status, now(), id, userId).changes > 0;
+async function setStatus(userId: string, id: string, status: SetupItem['status']) {
+  return (await db.prepare('UPDATE import_setup SET status=?, updated_at=? WHERE id=? AND user_id=?').run(status, now(), id, userId)).changes > 0;
 }
 
 // ---------- import ----------
 
 export interface ImportResult { botId: string; name: string; counts: Record<string, number>; pendingSetup: number }
 
-export function importBot(userId: string, b: ImportBot, opts: { enableRoutines: boolean }): ImportResult {
+export async function importBot(userId: string, b: ImportBot, opts: { enableRoutines: boolean }): Promise<ImportResult> {
   const instructions = [b.instructions, b.personality ? `## Personality\n${b.personality}` : '', b.notes ? `## Notes from your previous setup\n${b.notes}` : '']
     .filter(Boolean).join('\n\n');
-  const hasPrimary = !!db.prepare('SELECT 1 FROM bots WHERE user_id=? AND is_primary=1').get(userId);
-  const bot = createBot(userId, {
-    name: b.name, label: b.job, description: b.description, instructions,
-    avatarShape: b.avatarShape || undefined, avatarColor: b.avatarColor || undefined,
-    isPrimary: b.isPrimary && !hasPrimary,
-  });
+  const hasPrimary = !!(await db.prepare('SELECT 1 FROM bots WHERE user_id=? AND is_primary=1').get(userId));
+  const bot = await createBot(userId, {
+      name: b.name, label: b.job, description: b.description, instructions,
+      avatarShape: b.avatarShape || undefined, avatarColor: b.avatarColor || undefined,
+      isPrimary: b.isPrimary && !hasPrimary,
+    });
   const botId = bot.id;
   const t = now();
-  const tx = db.transaction(() => {
-    db.prepare('UPDATE bots SET effort=? WHERE id=?').run(b.effort, botId);
+  await db.transaction(async () => {
+    await db.prepare('UPDATE bots SET effort=? WHERE id=?').run(b.effort, botId);
     const insSkill = db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)');
-    for (const s of b.skills) insSkill.run(newId('skill'), botId, s.name, s.body, s.description, t, t);
+    for (const s of b.skills) await insSkill.run(newId('skill'), botId, s.name, s.body, s.description, t, t);
     const insMem = db.prepare("INSERT INTO memories(id,bot_id,text,created_at,source) VALUES (?,?,?,?,'import')");
-    for (const m of b.memories) insMem.run(newId('mem'), botId, m.text, m.date ? Date.parse(m.date) || t : t);
-    for (const w of b.workLog) insMem.run(newId('mem'), botId, `Work log${w.date ? ` (${w.date})` : ''}: ${w.text}`, w.date ? Date.parse(w.date) || t : t);
+    for (const m of b.memories) await insMem.run(newId('mem'), botId, m.text, m.date ? Date.parse(m.date) || t : t);
+    for (const w of b.workLog) await insMem.run(newId('mem'), botId, `Work log${w.date ? ` (${w.date})` : ''}: ${w.text}`, w.date ? Date.parse(w.date) || t : t);
   });
-  tx();
 
   let sort = 0;
   let routinesMade = 0;
@@ -447,34 +432,34 @@ export function importBot(userId: string, b: ImportBot, opts: { enableRoutines: 
     if (r.kind === 'schedule' && !r.problem) {
       const id = newId('rt');
       const on = opts.enableRoutines && r.enabled;
-      db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,?,?,?)').run(id, botId, r.name, r.prompt, r.cron, r.timezone, on ? 1 : 0, t);
-      if (on) scheduleRoutine(toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(id)));
+      await db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,?,?,?)').run(id, botId, r.name, r.prompt, r.cron, r.timezone, on ? 1 : 0, t);
+      if (on) await scheduleRoutine(toRoutine(await db.prepare('SELECT * FROM routines WHERE id=?').get(id)));
       routinesMade++;
     } else if (r.kind === 'event') {
-      addSetup(userId, botId, 'routine_event', `Rebuild the “${r.name}” routine`, { name: r.name, prompt: r.prompt, source: r.eventSource, event: r.eventDescription, timezone: r.timezone }, sort++);
+      await addSetup(userId, botId, 'routine_event', `Rebuild the “${r.name}” routine`, { name: r.name, prompt: r.prompt, source: r.eventSource, event: r.eventDescription, timezone: r.timezone }, sort++);
     } else {
-      addSetup(userId, botId, 'routine_fix', `Fix the schedule of “${r.name}”`, { name: r.name, prompt: r.prompt, schedule: r.cron, timezone: r.timezone, problem: r.problem }, sort++);
+      await addSetup(userId, botId, 'routine_fix', `Fix the schedule of “${r.name}”`, { name: r.name, prompt: r.prompt, schedule: r.cron, timezone: r.timezone, problem: r.problem }, sort++);
     }
   }
-  for (const a of b.apps) addSetup(userId, botId, 'app', `Connect ${a.name}`, a, sort++);
-  for (const c of b.credentials) addSetup(userId, botId, 'credential', c.kind === 'login' ? `Add your ${c.service} login` : `Add your ${c.service} key`, c, sort++);
-  if (b.files.length) addSetup(userId, botId, 'file', `Bring over ${b.files.length} file${b.files.length === 1 ? '' : 's'}`, { files: b.files }, sort++);
-  for (const w of b.warnings) addSetup(userId, botId, 'note', w, {}, sort++);
+  for (const a of b.apps) await addSetup(userId, botId, 'app', `Connect ${a.name}`, a, sort++);
+  for (const c of b.credentials) await addSetup(userId, botId, 'credential', c.kind === 'login' ? `Add your ${c.service} login` : `Add your ${c.service} key`, c, sort++);
+  if (b.files.length) await addSetup(userId, botId, 'file', `Bring over ${b.files.length} file${b.files.length === 1 ? '' : 's'}`, { files: b.files }, sort++);
+  for (const w of b.warnings) await addSetup(userId, botId, 'note', w, {}, sort++);
   // Keys and logins already given for an earlier Bot are reused instead of asked for again.
-  reuseSaved(userId, (db.prepare("SELECT * FROM import_setup WHERE bot_id=? AND status='pending'").all(botId) as any[]).map(toItem));
+  await reuseSaved(userId, (await db.prepare("SELECT * FROM import_setup WHERE bot_id=? AND status='pending'").all(botId) as any[]).map(toItem));
 
-  appendRow(botId, 'event', { type: 'event', event: 'imported', text: `Imported from Grok Bot: ${b.skills.length} skills, ${b.memories.length + b.workLog.length} memories, ${routinesMade} routines${routinesMade && !opts.enableRoutines ? ' (paused)' : ''}` });
-  emitBot(botId);
+  await appendRow(botId, 'event', { type: 'event', event: 'imported', text: `Imported from Grok Bot: ${b.skills.length} skills, ${b.memories.length + b.workLog.length} memories, ${routinesMade} routines${routinesMade && !opts.enableRoutines ? ' (paused)' : ''}` });
+  await emitBot(botId);
   hub.emit(userId, { type: 'routines', botId });
   hub.emit(userId, { type: 'memories', botId });
   hub.emit(userId, { type: 'roster' });
-  const pending = (db.prepare("SELECT COUNT(*) n FROM import_setup WHERE bot_id=? AND status='pending'").get(botId) as any).n;
+  const pending = (await db.prepare("SELECT COUNT(*) n FROM import_setup WHERE bot_id=? AND status='pending'").get(botId) as any).n;
   return { botId, name: bot.name, counts: { skills: b.skills.length, memories: b.memories.length + b.workLog.length, routines: routinesMade }, pendingSetup: pending };
 }
 
 /** Send the Bot a chat message asking it to do a setup step itself (e.g. rebuild an event routine). */
-function askBot(botId: string, text: string) {
-  appendRow(botId, 'message', { type: 'message', role: 'user', text });
+async function askBot(botId: string, text: string) {
+  await appendRow(botId, 'message', { type: 'message', role: 'user', text });
   enqueue(botId, { type: 'user', text } as any);
 }
 
@@ -501,7 +486,7 @@ importApi.post('/grok/commit', async (c) => {
   const body = await c.req.json<{ bots?: any[]; enableRoutines?: boolean }>().catch(() => null);
   const list = Array.isArray(body?.bots) ? body!.bots.slice(0, 50) : [];
   if (!list.length) return c.json({ error: 'Nothing to import' }, 400);
-  const tz = getUser(user.id)?.timezone || 'UTC';
+  const tz = (await getUser(user.id))?.timezone || 'UTC';
   const results: ImportResult[] = [];
   for (const raw of list) {
     // Re-check everything the browser sends back: same parser, same secret scrub.
@@ -509,7 +494,7 @@ importApi.post('/grok/commit', async (c) => {
     b.apps = b.apps.map((a, i) => ({ ...a, slug: typeof raw?.apps?.[i]?.slug === 'string' ? raw.apps[i].slug.slice(0, 80) : null, logo: null }));
     // Warnings from the preview (e.g. a skill that was dropped) only exist on the first pass; keep them.
     for (const w of Array.isArray(raw?.warnings) ? raw.warnings : []) if (typeof w === 'string' && !b.warnings.includes(w)) b.warnings.push(scrubSecrets(w.slice(0, 400)).text);
-    try { results.push(importBot(user.id, b, { enableRoutines: !!body?.enableRoutines })); }
+    try { results.push(await importBot(user.id, b, { enableRoutines: !!body?.enableRoutines })); }
     catch (e) { console.warn('[import] failed', (e as Error).message); return c.json({ error: `Couldn’t import ${b.name}: ${(e as Error).message}`, imported: results }, 500); }
   }
   return c.json({ imported: results });
@@ -518,47 +503,47 @@ importApi.post('/grok/commit', async (c) => {
 importApi.get('/setup', async (c) => {
   const user = c.get('user');
   const botId = c.req.query('botId') || undefined;
-  return c.json({ items: await setupItems(user.id, botId), secrets: botId ? listSecrets(user.id, botId) : [] });
+  return c.json({ items: await setupItems(user.id, botId), secrets: botId ? (await listSecrets(user.id, botId)) : [] });
 });
 
 importApi.post('/setup/:id', async (c) => {
   const user = c.get('user');
   const { action } = await c.req.json<{ action?: string }>().catch(() => ({} as { action?: string }));
-  const row = db.prepare('SELECT * FROM import_setup WHERE id=? AND user_id=?').get(c.req.param('id'), user.id) as any;
+  const row = await db.prepare('SELECT * FROM import_setup WHERE id=? AND user_id=?').get(c.req.param('id'), user.id) as any;
   if (!row) return c.json({ error: 'not found' }, 404);
   const item = toItem(row);
-  if (action === 'skip') setStatus(user.id, item.id, 'skipped');
-  else if (action === 'done') setStatus(user.id, item.id, 'done');
+  if (action === 'skip') await setStatus(user.id, item.id, 'skipped');
+  else if (action === 'done') await setStatus(user.id, item.id, 'done');
   else if (action === 'reopen') {
     // Undoing a reused key means "ask me": don't reuse it again for this step.
-    if (item.detail?.reused || item.detail?.carried) db.prepare('UPDATE import_setup SET detail=? WHERE id=?').run(JSON.stringify({ ...item.detail, reused: undefined, carried: undefined, noReuse: true }), item.id);
-    setStatus(user.id, item.id, 'pending');
+    if (item.detail?.reused || item.detail?.carried) await db.prepare('UPDATE import_setup SET detail=? WHERE id=?').run(JSON.stringify({ ...item.detail, reused: undefined, carried: undefined, noReuse: true }), item.id);
+    await setStatus(user.id, item.id, 'pending');
   }
   else if (action === 'ask_bot') {
     const d = item.detail;
-    if (item.kind === 'routine_event') askBot(item.botId, `I imported you from Grok Bot. Please recreate this event-triggered routine here with create_event_routine (use list_event_triggers to find the right trigger${d.source ? ` for ${d.source}` : ''}). If the app it needs isn't connected, ask me to connect it.\n\nName: ${d.name}\nTrigger: ${d.event || d.source || 'see below'}\nWhat to do each time:\n${d.prompt}`);
-    else if (item.kind === 'routine_fix') askBot(item.botId, `I imported you from Grok Bot. Please recreate this routine with create_routine, turning the schedule into a 5-field cron expression${d.timezone ? ` in ${d.timezone}` : ''}.\n\nName: ${d.name}\nSchedule as described: ${d.schedule || '(none given; ask me)'}\nWhat to do each time:\n${d.prompt}`);
-    else if (item.kind === 'file') askBot(item.botId, `I imported you from Grok Bot. These files lived on your old computer; I'll upload the ones I still have. Tell me which of them matter most for your work:\n${(d.files ?? []).map((f: any) => `- ${f.path}${f.description ? `: ${f.description}` : ''}`).join('\n')}`);
+    if (item.kind === 'routine_event') await askBot(item.botId, `I imported you from Grok Bot. Please recreate this event-triggered routine here with create_event_routine (use list_event_triggers to find the right trigger${d.source ? ` for ${d.source}` : ''}). If the app it needs isn't connected, ask me to connect it.\n\nName: ${d.name}\nTrigger: ${d.event || d.source || 'see below'}\nWhat to do each time:\n${d.prompt}`);
+    else if (item.kind === 'routine_fix') await askBot(item.botId, `I imported you from Grok Bot. Please recreate this routine with create_routine, turning the schedule into a 5-field cron expression${d.timezone ? ` in ${d.timezone}` : ''}.\n\nName: ${d.name}\nSchedule as described: ${d.schedule || '(none given; ask me)'}\nWhat to do each time:\n${d.prompt}`);
+    else if (item.kind === 'file') await askBot(item.botId, `I imported you from Grok Bot. These files lived on your old computer; I'll upload the ones I still have. Tell me which of them matter most for your work:\n${(d.files ?? []).map((f: any) => `- ${f.path}${f.description ? `: ${f.description}` : ''}`).join('\n')}`);
     else return c.json({ error: 'The Bot can’t do this step itself' }, 400);
-    setStatus(user.id, item.id, 'done');
+    await setStatus(user.id, item.id, 'done');
   } else return c.json({ error: 'Unknown action' }, 400);
   return c.json({ items: await setupItems(user.id, item.botId) });
 });
 
 // Keys and logins (the vault). Values go in, never come back out.
-importApi.get('/secrets', (c) => c.json({ secrets: listSecrets(c.get('user').id, c.req.query('botId') || undefined) }));
+importApi.get('/secrets', async (c) => c.json({ secrets: await listSecrets(c.get('user').id, c.req.query('botId') || undefined) }));
 
 importApi.post('/secrets', async (c) => {
   const user = c.get('user');
   const b = await c.req.json<{ botId?: string | null; name?: string; value?: string; service?: string; note?: string; setupId?: string }>().catch(() => null);
   if (!b?.name || !b.value) return c.json({ error: 'Give it a name and a value' }, 400);
-  if (b.botId && !db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(b.botId, user.id)) return c.json({ error: 'not found' }, 404);
+  if (b.botId && !(await db.prepare('SELECT 1 FROM bots WHERE id=? AND user_id=?').get(b.botId, user.id))) return c.json({ error: 'not found' }, 404);
   try {
-    const secret = saveSecret(user.id, { botId: b.botId || null, name: b.name, value: b.value, service: b.service, note: b.note });
-    if (b.setupId) setStatus(user.id, b.setupId, 'done');
+    const secret = await saveSecret(user.id, { botId: b.botId || null, name: b.name, value: b.value, service: b.service, note: b.note });
+    if (b.setupId) await setStatus(user.id, b.setupId, 'done');
     return c.json({ secret });
   } catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
 
-importApi.delete('/secrets/:id', (c) => (deleteSecret(c.get('user').id, c.req.param('id')) ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)));
+importApi.delete('/secrets/:id', async (c) => ((await deleteSecret(c.get('user').id, c.req.param('id'))) ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)));
 

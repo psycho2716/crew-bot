@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isFreeTextOption } from '@shared/questions';
 import type { CardBody, Row } from '@shared/types';
 import { api, openPopup } from '../../lib/api';
 import { useStore } from '../../store';
@@ -68,32 +69,95 @@ export function QuestionCard({ row, body }: { row: Row; body: Card<'question'> }
   const { busy, error, run } = useBusy();
   const pending = body.status === 'pending';
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const choices = body.options.map((opt, i) => ({ opt, i })).filter(({ opt }) => !isFreeTextOption(opt));
+  const fields = [
+    ...(body.fields ?? []),
+    ...body.options.filter(isFreeTextOption).map((label) => ({ label, placeholder: 'Type your answer' })),
+  ].slice(0, 4);
+  const [values, setValues] = useState<string[]>(() => fields.map(() => ''));
+  const freeLabels = new Set(body.options.filter(isFreeTextOption));
+  const hint = !pending
+    ? (body.status === 'dismissed' ? 'Skipped' : 'Answered')
+    : fields.length && choices.length
+      ? 'Pick an option, or type your answer'
+      : fields.length
+        ? 'Type your answer'
+        : 'Pick an option or reply in your own words';
+
+  const submitFields = () => {
+    const filled = fields.map((f, i) => ({ f, v: (values[i] ?? '').trim() })).filter((x) => x.v);
+    if (!filled.length) return;
+    const answer = filled.length === 1 && freeLabels.has(filled[0].f.label)
+      ? filled[0].v
+      : filled.map((x) => `${x.f.label}: ${x.v}`).join('\n');
+    return run('fields', () => api.answer(row.botId, row.seq, answer));
+  };
+
+  /** A picked option also carries what was typed in the labeled fields (e.g. Notes), so nothing typed is lost. */
+  const pickOption = (opt: string, i: number) => {
+    const extras = fields
+      .map((f, n) => ({ f, v: (values[n] ?? '').trim() }))
+      .filter((x) => x.v && !freeLabels.has(x.f.label))
+      .map((x) => `${x.f.label}: ${x.v}`);
+    return run(String(i), () => api.answer(row.botId, row.seq, extras.length ? `${opt}\n${extras.join('\n')}` : opt));
+  };
+
+  const pickedOption = body.answer ? choices.find(({ opt }) => body.answer === opt || body.answer!.startsWith(`${opt}\n`))?.opt : undefined;
+  const typedAnswer = !body.answer ? '' : pickedOption ? body.answer.slice(pickedOption.length).trim() : body.answer;
+
   return (
     <div className={`card question-card${pending ? '' : ' is-resolved'}`}>
       <div className="question-card__head">
         <div className="question-card__q">{body.question}</div>
-        <div className="question-card__hint">{pending ? 'Pick an option or reply in your own words' : body.status === 'dismissed' ? 'Skipped' : 'Answered'}</div>
+        <div className="question-card__hint">{hint}</div>
       </div>
-      <div className="question-card__options">
-        {body.options.map((opt, i) => {
-          const chosen = body.answer === opt;
-          return (
-            <button
-              key={i}
-              type="button"
-              className={`question-option${chosen ? ' is-chosen' : ''}`}
-              disabled={!pending || !!busy}
-              onClick={() => run(String(i), () => api.answer(row.botId, row.seq, opt))}
-            >
-              <span className="question-option__key">{letters[i] ?? i + 1}</span>
-              <span className="question-option__label">{opt}</span>
-              {chosen && <Icon name="check" size={12} opacity={0.6} style={{ marginLeft: 'auto', marginTop: 6 }} />}
-            </button>
-          );
-        })}
-      </div>
+      {(choices.length > 0 || pending && fields.length > 0 || typedAnswer) && (
+        <div className="question-card__options">
+          {choices.map(({ opt, i }) => {
+            const chosen = pickedOption === opt;
+            return (
+              <button
+                key={i}
+                type="button"
+                className={`question-option${chosen ? ' is-chosen' : ''}`}
+                disabled={!pending || !!busy}
+                onClick={() => void pickOption(opt, i)}
+              >
+                <span className="question-option__key">{letters[i] ?? i + 1}</span>
+                <span className="question-option__label">{opt}</span>
+                {chosen && <Icon name="check" size={12} opacity={0.6} style={{ marginLeft: 'auto', marginTop: 6 }} />}
+              </button>
+            );
+          })}
+          {pending && fields.map((field, i) => {
+            const letter = body.options.findIndex((o) => o === field.label);
+            return (
+              <label key={`${field.label}-${i}`} className="question-field">
+                {letter >= 0 ? (
+                  <span className="question-option__key">{letters[letter] ?? letter + 1}</span>
+                ) : (
+                  <span className="question-field__label">{field.label}</span>
+                )}
+                <input
+                  className="question-field__input"
+                  value={values[i] ?? ''}
+                  placeholder={field.placeholder || field.label}
+                  disabled={!!busy}
+                  aria-label={field.label}
+                  onChange={(e) => setValues((prev) => prev.map((v, n) => (n === i ? e.target.value : v)))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitFields(); } }}
+                />
+              </label>
+            );
+          })}
+          {!pending && typedAnswer && <div className="question-card__typed">{typedAnswer}</div>}
+        </div>
+      )}
       {pending && (
         <div className="question-card__foot">
+          {fields.length > 0 && (
+            <button type="button" className="btn btn--primary btn--sm" disabled={!!busy || values.every((v) => !v.trim())} onClick={() => void submitFields()}>Send</button>
+          )}
           <button type="button" className="link-btn" disabled={!!busy} onClick={() => run('dismiss', () => api.dismiss(row.botId, row.seq))}>Skip</button>
         </div>
       )}

@@ -7,15 +7,20 @@ import { PLAYWRIGHT_TOOL_SPECS } from './playwright-tools.js';
 import { runPlaywright } from '../playwright.js';
 import { appendRow, getBotRow, listRoutines, toRoutine, describeCron } from '../store.js';
 import { getAttachment, readAttachment, safeName } from '../attachments.js';
+import { appPermissionFor, savedToolkitSlugs, toolkitKey } from '../app-permissions.js';
 import { executeComposio, innerToolSlugs, isReadOnlySlug, toolkitInfo } from '../composio.js';
+import { guardTelegramTool, stripTelegramFromComposioOutput } from './telegram-guard.js';
 import { scheduleRoutine, unscheduleRoutine } from '../routines.js';
 import { createEventRoutine, deleteEventTrigger, describeEvent, listTriggerTypes } from '../triggers.js';
 import { setCheckins } from '../proactive.js';
-import { createSubagent, deleteSubagent, listSubagents } from './subagents.js';
+import { childHelper, createSubagent, deleteSubagent, helperKindLabel, helperTitle, listSubagents, noteHelperStarted, relayTarget, resourceBotId, setHelperStatus } from './subagents.js';
 import { isEmoji, latestUserMessage, setBotReaction } from '../reactions.js';
 import { fillSecrets, fillSecretsDeep, hideSecrets } from '../privacy.js';
 import { createRoom, postToRoom } from './rooms.js';
+import { listSkills } from './skills.js';
+import { APP_CONTROL, appControlPolicy, appControlSpec, isPrimaryBot, runAppControl } from './app-control.js';
 import { COLORS, MAX_BOTS, SHAPES, botCount, createBot } from '../bots.js';
+import { normalizeQuestionFields } from '../questions.js';
 import type { ActivityKind } from '../types.js';
 import { Cron } from 'croner';
 import { maskSecrets, secretEnvPrefix, secretValues } from '../vault.js';
@@ -24,7 +29,7 @@ import { loginForHost, loginValues, markLoginUsed, totpCode } from '../logins.js
 export interface ToolCtx {
   userId: string;
   botId: string;
-  enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void;
+  enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void | Promise<void>;
   depth: number;
 }
 
@@ -73,23 +78,56 @@ async function onScreen<T>(ctx: ToolCtx, fn: (computerId: string, screenId: stri
 }
 
 /** Save skills (add or update by name) for a Bot. Returns the names saved. */
-function saveSkills(botId: string, list: unknown): string[] {
+async function saveSkills(botId: string, list: unknown): Promise<string[]> {
   const saved: string[] = [];
   for (const sk of (Array.isArray(list) ? list : []).slice(0, 30)) {
     const name = String(sk?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const body = String(sk?.body ?? '').trim().slice(0, 20000);
     if (!name || !body) continue;
     const description = String(sk?.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
-    const cur = db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(botId, name) as any;
-    if (cur) db.prepare('UPDATE skills SET name=?, body=?, description=?, updated_at=? WHERE id=?').run(name, body, description, now(), cur.id);
-    else db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), botId, name, body, description, now(), now());
+    const cur = await db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(botId, name) as any;
+    if (cur) await db.prepare('UPDATE skills SET name=?, body=?, description=?, updated_at=? WHERE id=?').run(name, body, description, now(), cur.id);
+    else await db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), botId, name, body, description, now(), now());
     saved.push(name);
   }
   return saved;
 }
 
-function botByName(userId: string, name: string) {
-  return db.prepare('SELECT * FROM bots WHERE user_id=? AND lower(name)=lower(?)').get(userId, name.trim()) as any;
+async function botByName(userId: string, name: string) {
+  const n = String(name ?? '').trim();
+  if (!n) return null;
+  // A group can share a Bot's name. Prefer the Bot so send_to_bot and updates don't hit the room.
+  return await db.prepare(
+      `SELECT * FROM bots WHERE user_id=? AND lower(name)=lower(?) AND COALESCE(hidden,0)=0
+     ORDER BY CASE WHEN COALESCE(kind,'agent')='room' THEN 1 ELSE 0 END, created_at ASC LIMIT 1`,
+    ).get(userId, n) as any;
+}
+
+/** A teammate by display name or id. Hidden helpers are not addressable here. */
+async function sendTarget(userId: string, nameOrId: string) {
+  const n = String(nameOrId ?? '').trim();
+  if (!n) return null;
+  return (await botByName(userId, n)) ?? (await db.prepare('SELECT * FROM bots WHERE user_id=? AND id=? AND COALESCE(hidden,0)=0').get(userId, n) as any);
+}
+
+/** How many bot-to-bot hops a chain may take. A direct reply still fits; the next hop does not. */
+export const MAX_BOT_HOPS = 3;
+
+export async function sendToBot(a: { bot_name?: string; message?: string }, ctx: ToolCtx): Promise<ToolResult> {
+  const target = await sendTarget(ctx.userId, String(a.bot_name ?? ''));
+  if (!target) {
+    const team = (await db.prepare("SELECT name FROM bots WHERE user_id=? AND COALESCE(hidden,0)=0 AND COALESCE(kind,'agent')<>'room'").all(ctx.userId) as { name: string }[]).map((b) => b.name).join(', ');
+    return { output: `No bot named "${a.bot_name}". Team: ${team}` };
+  }
+  if (target.id === ctx.botId) return { output: 'That is you.' };
+  if (target.kind === 'room') return { output: `"${target.name}" is a group chat; use post_to_group instead.` };
+  const child = await childHelper(ctx.botId);
+  const reportingHome = !!(child && target.id === child.parent_bot_id);
+  if (!reportingHome && ctx.depth >= MAX_BOT_HOPS) return { output: 'Too many hops between bots; answer the user directly instead.' };
+  const message = String(a.message ?? '');
+  if (!message.trim()) return { output: 'Message is empty.' };
+  await ctx.enqueueBotMessage(ctx.botId, target.id, message, reportingHome ? ctx.depth : ctx.depth + 1);
+  return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
 }
 
 export const TOOLS: ToolDef[] = [
@@ -119,7 +157,7 @@ export const TOOLS: ToolDef[] = [
     activity: 'on_its_computer',
     label: 'Typing',
     impl: async (a, ctx) => {
-      const { text, used } = fillSecrets(String(a.text), secretValues(ctx.userId, ctx.botId));
+      const { text, used } = fillSecrets(String(a.text), await secretValues(ctx.userId, ctx.botId));
       for (let i = 0; i < text.length; i += 1500) await onScreen(ctx, (c, s) => orgo.type(c, s, text.slice(i, i + 1500)));
       return shot(ctx, used.length ? `Typed it, with ${used.map((n) => '$' + n).join(', ')} filled in.` : `Typed ${text.length} characters.`);
     },
@@ -177,7 +215,7 @@ export const TOOLS: ToolDef[] = [
     label: 'Saving notes',
     impl: async (a, ctx) => {
       const name = String(a.filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'file.txt';
-      const dir = `${BOX_ROOT}/files/${ctx.botId}`;
+      const dir = `${BOX_ROOT}/files/${await resourceBotId(ctx.botId)}`;
       try {
         await onScreen(ctx, (c) => orgo.writeFile(c, `${dir}/${name}`, Buffer.from(String(a.content), 'utf8')), false);
       } catch (e: any) {
@@ -201,9 +239,9 @@ export const TOOLS: ToolDef[] = [
       const body = String(a.body ?? '').trim().slice(0, 20000);
       const description = String(a.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
       if (!name || !body) return { output: JSON.stringify({ ok: false, error: 'name and body are required' }), summary: 'Skill not saved' };
-      const cur = db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(ctx.botId, name) as any;
-      if (cur) db.prepare('UPDATE skills SET name=?, body=?, description=?, updated_at=? WHERE id=?').run(name, body, description, now(), cur.id);
-      else db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), ctx.botId, name, body, description, now(), now());
+      const cur = await db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(ctx.botId, name) as any;
+      if (cur) await db.prepare('UPDATE skills SET name=?, body=?, description=?, updated_at=? WHERE id=?').run(name, body, description, now(), cur.id);
+      else await db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), ctx.botId, name, body, description, now(), now());
       hub.emit(ctx.userId, { type: 'memories', botId: ctx.botId }); // settings reload skills on this too
       return { output: JSON.stringify({ ok: true, updated: !!cur }), summary: `${cur ? 'Updated' : 'Saved'} skill “${name}”` };
     },
@@ -241,7 +279,7 @@ export const TOOLS: ToolDef[] = [
       let protocol = '';
       try { const u = new URL(page.url); host = u.hostname; protocol = u.protocol; } catch { return fail('Couldn’t read the page address.'); }
       if (protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(host)) return fail(`The page isn’t using HTTPS (${host}). Saved logins are only typed on secure pages.`);
-      const { login, candidates } = loginForHost(ctx.userId, ctx.botId, host, { label: a.login ? String(a.login) : undefined });
+      const { login, candidates } = await loginForHost(ctx.userId, ctx.botId, host, { label: a.login ? String(a.login) : undefined });
       if (!login) {
         if (candidates.length) return fail(`No saved login named “${a.login}” for ${host}. Saved: ${candidates.map((x) => x.label || x.site).join(', ')}.`);
         return fail(`There’s no saved login for ${host}. If the user expects one, ask them to add it in Settings → Website logins (check the site address matches).`);
@@ -266,7 +304,7 @@ export const TOOLS: ToolDef[] = [
         }
         if (a.submit) await orgo.key(c, s, 'Return');
       });
-      markLoginUsed(login.info.id);
+      await markLoginUsed(login.info.id);
       const what = field === 'username_and_password' ? 'username and password' : field === '2fa_code' ? '2FA code' : field;
       return shot(ctx, `Typed the saved ${what} for ${login.info.site}${login.info.label ? ` (${login.info.label})` : ''}${a.submit ? ' and pressed Enter' : ''}.`);
     },
@@ -278,12 +316,13 @@ export const TOOLS: ToolDef[] = [
     activity: 'running_commands',
     label: 'Copying a file to the computer',
     impl: async (a, ctx) => {
-      const att = getAttachment(ctx.userId, String(a.id));
-      if (!att || att.botId !== ctx.botId) return { output: JSON.stringify({ ok: false, error: 'No attachment with that id in this chat.' }), summary: 'Attachment not found' };
+      const att = await getAttachment(ctx.userId, String(a.id));
+      const fileBot = await resourceBotId(ctx.botId);
+      if (!att || (att.botId !== ctx.botId && att.botId !== fileBot)) return { output: JSON.stringify({ ok: false, error: 'No attachment with that id in this chat.' }), summary: 'Attachment not found' };
       const dir = `${BOX_ROOT}/inbox`;
       const name = safeName(att.name);
       let data: Buffer;
-      try { data = readAttachment(att); } catch {
+      try { data = await readAttachment(att); } catch {
         return { output: JSON.stringify({ ok: false, error: 'The uploaded file is no longer stored on the server. Ask the user to attach it again.' }), summary: 'Attachment missing' };
       }
       try {
@@ -302,9 +341,9 @@ export const TOOLS: ToolDef[] = [
     label: 'Running commands',
     impl: async (a, ctx) => {
       // Saved keys reach the command as $NAME variables and are masked in what comes back.
-      const secrets = secretValues(ctx.userId, ctx.botId);
+      const secrets = await secretValues(ctx.userId, ctx.botId);
       const r = await onScreen(ctx, (c, s) => orgo.bash(c, s, secretEnvPrefix(secrets) + String(a.command), Math.min(Math.max(a.timeout_seconds ?? 120, 1), 290)), false);
-      const out = maskSecrets(maskSecrets(r.output ?? '', secrets), loginValues(ctx.userId, ctx.botId)).slice(-20000);
+      const out = maskSecrets(maskSecrets(r.output ?? '', secrets), await loginValues(ctx.userId, ctx.botId)).slice(-20000);
       return { output: JSON.stringify({ exit_code: r.exit_code, output: out }), summary: `exit ${r.exit_code}` };
     },
   },
@@ -315,7 +354,7 @@ export const TOOLS: ToolDef[] = [
     activity: 'remembering',
     label: 'Saving notes',
     impl: async (a, ctx) => {
-      db.prepare('INSERT INTO memories(id,bot_id,text,created_at) VALUES (?,?,?,?)').run(newId('mem'), ctx.botId, String(a.text), now());
+      await db.prepare('INSERT INTO memories(id,bot_id,text,created_at) VALUES (?,?,?,?)').run(newId('mem'), ctx.botId, String(a.text), now());
       return { output: 'Saved to memory.', summary: 'Saved a memory' };
     },
   },
@@ -327,7 +366,7 @@ export const TOOLS: ToolDef[] = [
     label: 'Searching memory',
     impl: async (a, ctx) => {
       const words = String(a.query).toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-      const all = db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC').all(ctx.botId) as any[];
+      const all = await db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC').all(ctx.botId) as any[];
       const hits = all.filter((m) => !words.length || words.some((w) => m.text.toLowerCase().includes(w))).slice(0, 20);
       return { output: JSON.stringify(hits.map((h) => h.text)) };
     },
@@ -341,10 +380,10 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => {
       try { new Cron(a.schedule, { paused: true, timezone: a.timezone || 'UTC' }); } catch (e: any) { return { output: `Invalid schedule: ${e.message}` }; }
       const id = newId('rt');
-      db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,?,1,?)').run(id, ctx.botId, a.name, a.prompt, a.schedule, a.timezone || 'UTC', now());
-      const r = toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(id));
-      scheduleRoutine(r);
-      appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-created', text: `Routine created: ${a.name} · ${describeCron(a.schedule)}`, ref: id });
+      await db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,?,1,?)').run(id, ctx.botId, a.name, a.prompt, a.schedule, a.timezone || 'UTC', now());
+      const r = toRoutine(await db.prepare('SELECT * FROM routines WHERE id=?').get(id));
+      await scheduleRoutine(r);
+      await appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-created', text: `Routine created: ${a.name} · ${describeCron(a.schedule)}`, ref: id });
       hub.emit(ctx.userId, { type: 'routines', botId: ctx.botId });
       return { output: JSON.stringify({ ok: true, routine: r }), summary: `Created routine ${a.name}` };
     },
@@ -368,7 +407,7 @@ export const TOOLS: ToolDef[] = [
       try { config = a.config_json ? JSON.parse(a.config_json) : {}; } catch { return { output: 'config_json must be a JSON object string.' }; }
       try {
         const r = await createEventRoutine(ctx.userId, ctx.botId, { name: a.name, prompt: a.prompt, trigger_slug: a.trigger_slug, config });
-        appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-created', text: `Routine created: ${a.name} · ${describeEvent(`event:${String(a.trigger_slug).toUpperCase()}`)}`, ref: r.id });
+        await appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-created', text: `Routine created: ${a.name} · ${describeEvent(`event:${String(a.trigger_slug).toUpperCase()}`)}`, ref: r.id });
         hub.emit(ctx.userId, { type: 'routines', botId: ctx.botId });
         return { output: JSON.stringify({ ok: true, routine_id: r.id }), summary: `Created event routine ${a.name}` };
       } catch (e: any) {
@@ -385,10 +424,10 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => {
       const emoji = String(a.emoji ?? '').trim();
       if (!isEmoji(emoji)) return { output: 'Use a single emoji, e.g. 👍.' };
-      const seq = latestUserMessage(ctx.botId);
+      const seq = await latestUserMessage(ctx.botId);
       if (seq === null) return { output: 'There is no message from the user here to react to.' };
-      const bot = getBotRow(ctx.botId);
-      if (!setBotReaction(ctx.botId, seq, { id: ctx.botId, name: bot?.name ?? 'Bot' }, emoji)) return { output: 'Could not react to that message.' };
+      const bot = await getBotRow(ctx.botId);
+      if (!(await setBotReaction(ctx.botId, seq, { id: ctx.botId, name: bot?.name ?? 'Bot' }, emoji))) return { output: 'Could not react to that message.' };
       return { output: `Reacted ${emoji}.`, summary: `Reacted ${emoji}` };
     },
   },
@@ -408,7 +447,7 @@ export const TOOLS: ToolDef[] = [
     label: 'Updating check-ins',
     impl: async (a, ctx) => {
       try {
-        const r = setCheckins(ctx.userId, { enabled: !!a.enabled, times: a.times, timezone: a.timezone });
+        const r = await setCheckins(ctx.userId, { enabled: !!a.enabled, times: a.times, timezone: a.timezone });
         return { output: JSON.stringify({ ok: true, ...r }), summary: r.enabled ? `Check-ins at ${r.times.join(', ')} ${r.timezone}` : 'Check-ins off' };
       } catch (e: any) {
         return { output: `Could not update check-ins: ${e?.message ?? e}` };
@@ -421,7 +460,7 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({}),
     activity: 'working',
     label: 'Checking routines',
-    impl: async (_a, ctx) => ({ output: JSON.stringify(listRoutines(ctx.botId)) }),
+    impl: async (_a, ctx) => ({ output: JSON.stringify(await listRoutines(ctx.botId)) }),
   },
   {
     name: 'update_routine',
@@ -430,14 +469,14 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Updating a routine',
     impl: async (a, ctx) => {
-      const cur = db.prepare('SELECT * FROM routines WHERE id=? AND bot_id=?').get(a.routine_id, ctx.botId) as any;
+      const cur = await db.prepare('SELECT * FROM routines WHERE id=? AND bot_id=?').get(a.routine_id, ctx.botId) as any;
       if (!cur) return { output: 'No such routine.' };
       const next = { ...cur, name: a.name ?? cur.name, prompt: a.prompt ?? cur.prompt, schedule: a.schedule ?? cur.schedule, timezone: a.timezone ?? cur.timezone, enabled: a.enabled === undefined ? cur.enabled : a.enabled ? 1 : 0 };
       try { new Cron(next.schedule, { paused: true, timezone: next.timezone }); } catch (e: any) { return { output: `Invalid schedule: ${e.message}` }; }
-      db.prepare('UPDATE routines SET name=?,prompt=?,schedule=?,timezone=?,enabled=? WHERE id=?').run(next.name, next.prompt, next.schedule, next.timezone, next.enabled, cur.id);
-      const r = toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(cur.id));
-      r.enabled ? scheduleRoutine(r) : unscheduleRoutine(r.id);
-      appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-updated', text: `Routine updated: ${r.name} · ${r.enabled ? r.description : 'Paused'}`, ref: r.id });
+      await db.prepare('UPDATE routines SET name=?,prompt=?,schedule=?,timezone=?,enabled=? WHERE id=?').run(next.name, next.prompt, next.schedule, next.timezone, next.enabled, cur.id);
+      const r = toRoutine(await db.prepare('SELECT * FROM routines WHERE id=?').get(cur.id));
+      r.enabled ? (await scheduleRoutine(r)) : (await unscheduleRoutine(r.id));
+      await appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-updated', text: `Routine updated: ${r.name} · ${r.enabled ? r.description : 'Paused'}`, ref: r.id });
       hub.emit(ctx.userId, { type: 'routines', botId: ctx.botId });
       return { output: JSON.stringify({ ok: true, routine: r }) };
     },
@@ -449,9 +488,9 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Removing a routine',
     impl: async (a, ctx) => {
-      unscheduleRoutine(a.routine_id);
+      await unscheduleRoutine(a.routine_id);
       await deleteEventTrigger(a.routine_id);
-      db.prepare('DELETE FROM routines WHERE id=? AND bot_id=?').run(a.routine_id, ctx.botId);
+      await db.prepare('DELETE FROM routines WHERE id=? AND bot_id=?').run(a.routine_id, ctx.botId);
       hub.emit(ctx.userId, { type: 'routines', botId: ctx.botId });
       return { output: 'Deleted.' };
     },
@@ -464,7 +503,7 @@ export const TOOLS: ToolDef[] = [
     label: 'Making a task',
     impl: async (a, ctx) => {
       const id = newId('task');
-      db.prepare("INSERT INTO tasks(id,bot_id,title,state,created_at,updated_at) VALUES (?,?,?,'working',?,?)").run(id, ctx.botId, a.title, now(), now());
+      await db.prepare("INSERT INTO tasks(id,bot_id,title,state,created_at,updated_at) VALUES (?,?,?,'working',?,?)").run(id, ctx.botId, a.title, now(), now());
       hub.emit(ctx.userId, { type: 'tasks', botId: ctx.botId });
       return { output: JSON.stringify({ task_id: id }) };
     },
@@ -476,41 +515,35 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Updating a task',
     impl: async (a, ctx) => {
-      db.prepare('UPDATE tasks SET state=?, note=COALESCE(?, note), updated_at=? WHERE id=? AND bot_id=?').run(a.state, a.note ?? null, now(), a.task_id, ctx.botId);
+      await db.prepare('UPDATE tasks SET state=?, note=COALESCE(?, note), updated_at=? WHERE id=? AND bot_id=?').run(a.state, a.note ?? null, now(), a.task_id, ctx.botId);
       hub.emit(ctx.userId, { type: 'tasks', botId: ctx.botId });
       return { output: 'Updated.' };
     },
   },
   {
     name: 'send_to_bot',
-    description: "Send a message to another Bot on the user's team (by name) to delegate work or ask a question. Their reply will arrive later as a new message to you.",
+    description: "Send a message to another Bot on the user's team (by name or id) to delegate work or ask a question. Their reply will arrive later as a new message to you. Do not use this for a group chat.",
     parameters: obj({ bot_name: { type: 'string' }, message: { type: 'string' } }, ['bot_name', 'message']),
     activity: 'messaging_named',
     label: 'Messaging a Bot',
-    impl: async (a, ctx) => {
-      const target = botByName(ctx.userId, a.bot_name);
-      if (!target) return { output: `No bot named "${a.bot_name}". Team: ${(db.prepare('SELECT name FROM bots WHERE user_id=?').all(ctx.userId) as any[]).map((b) => b.name).join(', ')}` };
-      if (target.id === ctx.botId) return { output: 'That is you.' };
-      if (target.kind === 'room') return { output: `"${target.name}" is a group chat; use post_to_group instead.` };
-      if (ctx.depth >= 3) return { output: 'Too many hops between bots; answer the user directly instead.' };
-      ctx.enqueueBotMessage(ctx.botId, target.id, String(a.message), ctx.depth + 1);
-      return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
-    },
+    impl: async (a, ctx) => await sendToBot(a, ctx),
   },
   {
     name: 'spawn_subagent',
-    description: 'Start a subagent: a helper copy of you with its own context (it shares the team\'s computer screen, taking turns), to work on one goal in parallel (e.g. research one company each). It reports back to you as a message when done. Max 4 at a time.',
-    parameters: obj({ goal: { type: 'string', description: 'Self-contained task with everything the subagent needs to know' }, label: { type: 'string', description: 'Short name, e.g. "Acme research"' } }, ['goal']),
+    description: 'Start a temporary helper for one separable part of the task you are already doing, so you can both work at once (for example you upload an approved report while the helper fixes a different file). It is not a new Bot and it does not appear in the sidebar. It uses this account\'s connected apps and files, messages the result back to you, and is removed when it finishes, fails, or is stopped. Use send_to_bot instead when another Bot\'s job is the right owner of the work. Do not use this for a single short step. If you already have 4 helpers, do that part yourself.',
+    parameters: obj({ goal: { type: 'string', description: 'Self-contained part of your current task, with everything the helper needs' }, label: { type: 'string', description: 'Short name, e.g. "WFH signatory"' } }, ['goal']),
     activity: 'messaging_named',
     label: 'Starting a helper',
     impl: async (a, ctx) => {
-      if (ctx.depth >= 2) return { output: 'Subagents cannot start more subagents. Do the work yourself.' };
+      if ((await childHelper(ctx.botId))) return { output: 'Subagents cannot start more subagents. Do this part yourself.' };
       try {
-        const sub = createSubagent(ctx.botId, String(a.goal), a.label);
-        ctx.enqueueBotMessage(ctx.botId, sub.id, String(a.goal), ctx.depth + 1);
-        return { output: JSON.stringify({ ok: true, subagent_id: sub.id, name: sub.name, note: 'It will report back to you as a message. Continue with other work or end your turn.' }), summary: `Started ${sub.name}` };
+        const sub = await createSubagent(ctx.botId, String(a.goal), a.label);
+        await noteHelperStarted(ctx.botId, sub);
+        await ctx.enqueueBotMessage(ctx.botId, sub.id, String(a.goal), ctx.depth);
+        return { output: JSON.stringify({ ok: true, subagent_id: sub.id, name: sub.name, note: 'Temporary helper. It reports back to you in this chat, then it is removed. Keep working on the rest of the task.' }), summary: `Started ${sub.name}` };
       } catch (e: any) {
-        return { output: String(e?.message ?? e) };
+        const msg = String(e?.message ?? e);
+        return { output: msg.includes('yourself') ? msg : `${msg} Do this part yourself.` };
       }
     },
   },
@@ -520,7 +553,7 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({}),
     activity: 'working',
     label: 'Checking on helpers',
-    impl: async (_a, ctx) => ({ output: JSON.stringify(listSubagents(ctx.botId)) }),
+    impl: async (_a, ctx) => ({ output: JSON.stringify(await listSubagents(ctx.botId)) }),
   },
   {
     name: 'message_subagent',
@@ -529,9 +562,9 @@ export const TOOLS: ToolDef[] = [
     activity: 'messaging_named',
     label: 'Checking with a helper',
     impl: async (a, ctx) => {
-      const sub = db.prepare('SELECT id FROM bots WHERE id=? AND parent_bot_id=?').get(a.subagent_id, ctx.botId) as any;
+      const sub = await db.prepare('SELECT id FROM bots WHERE id=? AND parent_bot_id=?').get(a.subagent_id, ctx.botId) as any;
       if (!sub) return { output: 'No such subagent.' };
-      ctx.enqueueBotMessage(ctx.botId, sub.id, String(a.message), ctx.depth + 1);
+      await ctx.enqueueBotMessage(ctx.botId, sub.id, String(a.message), ctx.depth);
       return { output: 'Sent.' };
     },
   },
@@ -542,9 +575,13 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Wrapping up a helper',
     impl: async (a, ctx) => {
+      const id = String(a.subagent_id);
+      const helper = await childHelper(id);
+      if (!helper || helper.parent_bot_id !== ctx.botId) return { output: 'No such subagent.' };
       const { interrupt } = await import('./loop.js');
-      interrupt(String(a.subagent_id));
-      return { output: deleteSubagent(ctx.botId, String(a.subagent_id)) ? 'Stopped and removed.' : 'No such subagent.' };
+      interrupt(id);
+      await setHelperStatus(helper, `${helperKindLabel(helper)} stopped: ${helperTitle(helper)}`);
+      return { output: (await deleteSubagent(ctx.botId, id)) ? 'Stopped and removed.' : 'No such subagent.' };
     },
   },
   {
@@ -557,12 +594,12 @@ export const TOOLS: ToolDef[] = [
       const ids: string[] = [];
       const missing: string[] = [];
       for (const n of (a.bot_names ?? []) as string[]) {
-        const b = botByName(ctx.userId, n);
+        const b = await botByName(ctx.userId, n);
         if (b && b.kind !== 'room') ids.push(b.id); else missing.push(n);
       }
       if (ids.length < 2) return { output: `A group needs at least 2 Bots. Not found: ${missing.join(', ') || 'none'}.` };
-      const id = createRoom(ctx.userId, String(a.name), [...new Set(ids)]);
-      appendRow(id, 'event', { type: 'event', event: 'bot-message', text: `Group created with ${(a.bot_names as string[]).filter((n) => !missing.includes(n)).join(', ')}` });
+      const id = await createRoom(ctx.userId, String(a.name), [...new Set(ids)]);
+      await appendRow(id, 'event', { type: 'event', event: 'bot-message', text: `Group created with ${(a.bot_names as string[]).filter((n) => !missing.includes(n)).join(', ')}` });
       return { output: JSON.stringify({ ok: true, group_id: id, missing }), summary: `Created group ${a.name}` };
     },
   },
@@ -588,21 +625,21 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => {
       const name = String(a.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
       if (!name) return { output: JSON.stringify({ ok: false, error: 'name is required' }) };
-      if (botByName(ctx.userId, name)) return { output: JSON.stringify({ ok: false, error: `There is already a Bot called ${name}. Pick another name, or use update_bot to change it.` }) };
-      if (botCount(ctx.userId) >= MAX_BOTS) return { output: JSON.stringify({ ok: false, error: `The team already has ${MAX_BOTS} Bots, the most allowed. Ask the user to remove one first.` }) };
+      if ((await botByName(ctx.userId, name))) return { output: JSON.stringify({ ok: false, error: `There is already a Bot called ${name}. Pick another name, or use update_bot to change it.` }) };
+      if ((await botCount(ctx.userId)) >= MAX_BOTS) return { output: JSON.stringify({ ok: false, error: `The team already has ${MAX_BOTS} Bots, the most allowed. Ask the user to remove one first.` }) };
       const job = String(a.job ?? '').trim().slice(0, 80);
       const description = String(a.description ?? '').trim().slice(0, 500);
-      const bot = createBot(ctx.userId, {
-        name, label: job, description,
-        instructions: String(a.instructions ?? '').trim().slice(0, 20000),
-        avatarShape: a.avatar_shape, avatarColor: a.avatar_color,
-      });
-      const skills = saveSkills(bot.id, a.skills);
-      const creator = getBotName(ctx.botId);
-      appendRow(bot.id, 'event', { type: 'event', event: 'bot-message', text: `Created by ${creator}` });
+      const bot = await createBot(ctx.userId, {
+              name, label: job, description,
+              instructions: String(a.instructions ?? '').trim().slice(0, 20000),
+              avatarShape: a.avatar_shape, avatarColor: a.avatar_color,
+            });
+      const skills = await saveSkills(bot.id, a.skills);
+      const creator = await getBotName(ctx.botId);
+      await appendRow(bot.id, 'event', { type: 'event', event: 'bot-message', text: `Created by ${creator}` });
       const intro = String(a.intro_message ?? '').trim().slice(0, 2000);
-      if (intro) appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: intro });
-      appendRow(ctx.botId, 'card', { type: 'card', card: 'bot', action: 'created', botId: bot.id, name: bot.name, label: job, description, skills, status: 'done' });
+      if (intro) await appendRow(bot.id, 'message', { type: 'message', role: 'assistant', text: intro });
+      await appendRow(ctx.botId, 'card', { type: 'card', card: 'bot', action: 'created', botId: bot.id, name: bot.name, label: job, description, skills, status: 'done' });
       hub.emit(ctx.userId, { type: 'roster' });
       return { output: JSON.stringify({ ok: true, bot_id: bot.id, name: bot.name, skills_saved: skills.length }), summary: `Created ${bot.name}` };
     },
@@ -621,32 +658,32 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Updating a Bot',
     impl: async (a, ctx) => {
-      const b = botByName(ctx.userId, String(a.bot_name ?? ''));
+      const b = await botByName(ctx.userId, String(a.bot_name ?? ''));
       if (!b || b.kind === 'room') return { output: JSON.stringify({ ok: false, error: `No Bot called ${a.bot_name}.` }) };
       if (b.id === ctx.botId) return { output: JSON.stringify({ ok: false, error: "You can't change yourself with update_bot." }) };
       const changed: string[] = [];
-      const set = (col: string, v: unknown, max: number, label: string) => {
+      const set = async (col: string, v: unknown, max: number, label: string) => {
         if (v === undefined || v === null) return;
         const val = String(v).trim().slice(0, max);
         if (col === 'name' && !val) return;
-        db.prepare(`UPDATE bots SET ${col}=?, updated_at=? WHERE id=?`).run(val, now(), b.id);
+        await db.prepare(`UPDATE bots SET ${col}=?, updated_at=? WHERE id=?`).run(val, now(), b.id);
         changed.push(label);
       };
       if (a.new_name !== undefined) {
         const nn = String(a.new_name).replace(/\s+/g, ' ').trim();
-        const clash = nn && botByName(ctx.userId, nn);
+        const clash = nn && (await botByName(ctx.userId, nn));
         if (clash && clash.id !== b.id) return { output: JSON.stringify({ ok: false, error: `There is already a Bot called ${nn}.` }) };
       }
-      set('name', a.new_name, 60, 'name');
-      set('label', a.job, 80, 'job');
-      set('description', a.description, 500, 'description');
-      set('instructions', a.instructions, 20000, 'instructions');
-      const skills = saveSkills(b.id, a.skills);
+      await set('name', a.new_name, 60, 'name');
+      await set('label', a.job, 80, 'job');
+      await set('description', a.description, 500, 'description');
+      await set('instructions', a.instructions, 20000, 'instructions');
+      const skills = await saveSkills(b.id, a.skills);
       if (skills.length) changed.push(`${skills.length} skill${skills.length === 1 ? '' : 's'}`);
       if (!changed.length) return { output: JSON.stringify({ ok: false, error: 'Nothing to change.' }) };
-      const fresh = botByName(ctx.userId, String(a.new_name ?? '').trim() || b.name) ?? b;
-      appendRow(b.id, 'event', { type: 'event', event: 'bot-message', text: `${getBotName(ctx.botId)} changed this Bot's ${changed.join(', ')}` });
-      appendRow(ctx.botId, 'card', { type: 'card', card: 'bot', action: 'updated', botId: b.id, name: fresh.name, label: fresh.label ?? '', description: fresh.description ?? '', changed, skills, status: 'done' });
+      const fresh = (await botByName(ctx.userId, String(a.new_name ?? '').trim() || b.name)) ?? b;
+      await appendRow(b.id, 'event', { type: 'event', event: 'bot-message', text: `${await getBotName(ctx.botId)} changed this Bot's ${changed.join(', ')}` });
+      await appendRow(ctx.botId, 'card', { type: 'card', card: 'bot', action: 'updated', botId: b.id, name: fresh.name, label: fresh.label ?? '', description: fresh.description ?? '', changed, skills, status: 'done' });
       hub.emit(ctx.userId, { type: 'roster' });
       if (skills.length) hub.emit(ctx.userId, { type: 'memories', botId: b.id });
       return { output: JSON.stringify({ ok: true, changed }), summary: `Updated ${fresh.name}` };
@@ -659,11 +696,11 @@ export const TOOLS: ToolDef[] = [
     activity: 'working',
     label: 'Looking at the team',
     impl: async (_a, ctx) => {
-      const bots = db.prepare("SELECT id, name, label, description, is_primary FROM bots WHERE user_id=? AND COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0 ORDER BY is_primary DESC, created_at").all(ctx.userId) as any[];
-      const out = bots.map((b) => ({
+      const bots = await db.prepare("SELECT id, name, label, description, is_primary FROM bots WHERE user_id=? AND COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0 ORDER BY is_primary DESC, created_at").all(ctx.userId) as any[];
+      const out = await Promise.all(bots.map(async (b) => ({
         name: b.name, job: b.label || undefined, description: b.description || undefined, primary: !!b.is_primary || undefined, you: b.id === ctx.botId || undefined,
-        skills: (db.prepare('SELECT name FROM skills WHERE bot_id=? ORDER BY name').all(b.id) as any[]).map((s) => s.name),
-      }));
+        skills: (await db.prepare('SELECT name FROM skills WHERE bot_id=? ORDER BY name').all(b.id) as any[]).map((s) => s.name),
+      })));
       return { output: JSON.stringify({ bots: out, limit: MAX_BOTS }) };
     },
   },
@@ -674,31 +711,60 @@ export const TOOLS: ToolDef[] = [
     activity: 'messaging_named',
     label: 'Posting to the group',
     impl: async (a, ctx) => {
-      const out = postToRoom(ctx.botId, String(a.group_name), String(a.text));
+      const out = await postToRoom(ctx.botId, String(a.group_name), String(a.text));
       return { output: out, summary: `Posted to ${a.group_name}`, endTurn: out === 'Posted to the group.' };
     },
   },
   {
     name: 'ask_user',
-    description: 'Ask the user a multiple-choice question when you need a decision before continuing. Ends your turn; their answer arrives as their next message.',
-    parameters: obj({ question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, ['question', 'options']),
+    description: 'Ask the user a question on a card before continuing. Use options for choices. Use fields when they should type an answer (a name, a detail, or their own words instead of "Something else"). Ends your turn; their answer arrives as their next message.',
+    parameters: obj({
+      question: { type: 'string' },
+      options: { type: 'array', items: { type: 'string' }, description: 'Lettered choices, up to 6.' },
+      fields: {
+        type: 'array',
+        description: 'Text inputs on the card, up to 4. Use these instead of a choice named "Something else".',
+        items: obj({ label: { type: 'string' }, placeholder: { type: 'string' } }, ['label']),
+      },
+    }, ['question']),
     activity: 'waiting_for_you',
     label: 'Waiting on you',
     impl: async (a, ctx) => {
-      appendRow(ctx.botId, 'card', { type: 'card', card: 'question', question: a.question, options: (a.options ?? []).slice(0, 6), status: 'pending' });
+      const options = (Array.isArray(a.options) ? a.options : []).map((o: unknown) => String(o).replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 6);
+      const fields = normalizeQuestionFields(a.fields);
+      if (!options.length && !fields.length) return { output: 'ask_user needs at least one option or one text field.' };
+      // "Is Report Drafter done?" is a question for Report Drafter, not the user.
+      const about = await askingUserAboutBot(ctx, String(a.question ?? ''), options);
+      if (about) {
+        return {
+          output: `Don't ask the user this: it is about ${about}'s work, and ${about} knows. Ask ${about} with send_to_bot (if you haven't already), then end your turn with one short line to the user saying you're waiting on ${about}. Their reply comes to you as a new message, and you continue from there. Ask the user only for decisions that are theirs or for information only they have.`,
+          summary: `Ask ${about} instead`,
+        };
+      }
+      const dest = await relayTarget(ctx.botId);
+      await appendRow(dest.botId, 'card', {
+                type: 'card', card: 'question', question: String(a.question ?? ''), options, status: 'pending',
+                ...(fields.length ? { fields } : {}),
+                ...(dest.forBotId ? { forBotId: dest.forBotId } : {}),
+              });
       return { output: 'Question shown to the user. Stop here and wait for their answer.', endTurn: true };
     },
   },
   {
     name: 'request_app_connection',
-    description: 'Ask the user to connect an app (e.g. gmail, googlecalendar, slack, github, notion, linear) so you can use it. Use the Composio toolkit slug.',
+    description: 'Ask the user to connect an app (e.g. gmail, googlecalendar, slack, github, notion, linear) so you can use it. Use the Composio toolkit slug. Do not use this for Telegram: Telegram is built in (Settings → Telegram), not a Composio toolkit.',
     parameters: obj({ toolkit: { type: 'string' }, reason: { type: 'string' } }, ['toolkit', 'reason']),
     activity: 'connecting_service',
     label: 'Using a connected app',
     impl: async (a, ctx) => {
+      const slug = String(a.toolkit).toLowerCase().replace(/[\s_-]+/g, '');
+      if (slug === 'telegram' || slug === 'telegrambot') {
+        return { output: 'Telegram is not a Composio toolkit. The user connects it in Settings → Telegram with a BotFather token, then links their chat. Use the Telegram status in your instructions; do not search the computer or Composio for it.' };
+      }
       const info = await toolkitInfo(String(a.toolkit).toLowerCase());
       if (!info) return { output: `Unknown toolkit "${a.toolkit}". Use COMPOSIO_SEARCH_TOOLS to find the right toolkit slug.` };
-      appendRow(ctx.botId, 'card', { type: 'card', card: 'connect', toolkit: info.slug, toolkitName: info.name, logo: info.logo, reason: a.reason, status: 'pending' });
+      const dest = await relayTarget(ctx.botId);
+      await appendRow(dest.botId, 'card', { type: 'card', card: 'connect', toolkit: info.slug, toolkitName: info.name, logo: info.logo, reason: a.reason, status: 'pending', ...(dest.forBotId ? { forBotId: dest.forBotId } : {}) });
       return { output: `Asked the user to connect ${info.name}. Stop here; you'll be told when it's connected.`, endTurn: true };
     },
   },
@@ -716,10 +782,138 @@ for (const spec of PLAYWRIGHT_TOOL_SPECS) {
   });
 }
 
+// ---------- questions that belong to another Bot ----------
+
+const refusedQuestions = new Map<string, string>();
+
+/**
+ * The Bot a question to the user is really about: it names a teammate and asks whether their work is
+ * done, ready or how far along it is. A choice for the user ("Should Fern redo it?") is not caught.
+ * If the Bot asks the same thing again right after being told, it goes through: it may have a reason.
+ */
+export async function askingUserAboutBot(ctx: Pick<ToolCtx, 'userId' | 'botId'>, question: string, options: string[] = []): Promise<string | null> {
+  const q = `${question} ${options.join(' ')}`;
+  if (/\b(should|would you like|do you want|want me to|prefer|which|approve|allow|okay to|ok to|may i|can i|shall)\b/i.test(question)) return null;
+  if (!/\b(done|finished|complete[d]?|ready|status|progress|update|fixed|uploaded|sent|working on|still)\b/i.test(q)) return null;
+  const team = await db.prepare("SELECT id, name FROM bots WHERE user_id=? AND id<>? AND COALESCE(hidden,0)=0 AND COALESCE(kind,'agent')<>'room'").all(ctx.userId, ctx.botId) as { id: string; name: string }[];
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hit = team.sort((x, y) => y.name.length - x.name.length).find((b) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(b.name)}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(question));
+  if (!hit) return null;
+  const key = question.trim().toLowerCase();
+  if (refusedQuestions.get(ctx.botId) === key) { refusedQuestions.delete(ctx.botId); return null; }
+  refusedQuestions.set(ctx.botId, key);
+  return hit.name;
+}
+
+// ---------- tools offered per turn ----------
+
+/**
+ * Tools that are only offered when the request needs them (or after load_tools). Every tool not in a
+ * group is always offered. Fewer tools per request make small models pick the right one far more often.
+ */
+export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; when: RegExp }> = {
+  desktop: {
+    about: 'screenshots, mouse and keyboard on your desktop, for apps and dialogs the browser_* tools can\'t reach',
+    tools: ['computer_screenshot', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_drag', 'open_browser'],
+    when: /\b(screen ?shot|screen|desktop|window|dialog|pop-?up|captcha|mouse|keyboard|drag|native app|vnc)\b/i,
+  },
+  browser_more: {
+    about: 'more browser tools: hover, drag, tabs, file upload, dialogs, run JavaScript, console',
+    tools: ['browser_hover', 'browser_drag', 'browser_tabs', 'browser_file_upload', 'browser_handle_dialog', 'browser_evaluate', 'browser_console_messages'],
+    when: /\b(upload|hover|drag|tabs?|dialog|alert|javascript|console|devtools)\b/i,
+  },
+  routines: {
+    about: 'schedules, routines, event triggers and check-ins',
+    tools: ['create_routine', 'list_routines', 'update_routine', 'delete_routine', 'list_event_triggers', 'create_event_routine', 'set_checkins'],
+    when: /\b(every|daily|weekly|monthly|hourly|each (day|morning|evening|week|month)|schedul\w*|routines?|remind\w*|check-?ins?|recurring|whenever|cron|trigger\w*|automat\w*|(when|if) (a|an|i|new|someone)\b)/i,
+  },
+  team: {
+    about: 'make, change and list Bots, group chats, and manage temporary helpers',
+    tools: ['create_bot', 'update_bot', 'list_bots', 'create_group', 'post_to_group', 'list_subagents', 'message_subagent', 'stop_subagent'],
+    when: /\b(bots?|team|teammates?|group|helpers?|sub-?agents?|agents?|delegate)\b/i,
+  },
+};
+
+const groupOfTool = new Map<string, string>(Object.entries(TOOL_GROUPS).flatMap(([g, def]) => def.tools.map((t) => [t, g] as [string, string])));
+const loadedGroups = new Map<string, Set<string>>();
+
+/** Groups loaded with load_tools during this Bot's current turn. */
+export function resetLoadedTools(botId: string) { loadedGroups.delete(botId); }
+
+/**
+ * The tool schemas for one model request: every tool outside the groups, plus the groups the request
+ * text asks for, the groups of tools already used in this chat, and the groups loaded with load_tools.
+ */
+export async function toolsForTurn(opts: { botId: string; request: string; usedTools?: Iterable<string>; all?: boolean }) {
+  const on = new Set<string>(loadedGroups.get(opts.botId) ?? []);
+  // The primary Bot (Chief of Staff) runs the app: it always has app_control and the routine and team tools.
+  const primary = await isPrimaryBot(opts.botId);
+  if (primary) { on.add('routines'); on.add('team'); }
+  for (const [g, def] of Object.entries(TOOL_GROUPS)) if (def.when.test(opts.request)) on.add(g);
+  for (const t of opts.usedTools ?? []) { const g = groupOfTool.get(t); if (g) on.add(g); }
+  return TOOLS
+    .filter((t) => t.name !== APP_CONTROL || primary)
+    .filter((t) => opts.all || !groupOfTool.has(t.name) || on.has(groupOfTool.get(t.name)!))
+    .map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
+}
+
+TOOLS.push(
+  {
+    ...appControlSpec,
+    activity: 'working',
+    label: 'Changing app settings',
+    impl: (a, ctx) => runAppControl(a, ctx),
+  },
+  {
+    name: 'load_tools',
+    description: `Load more tools for the rest of this task. Groups: ${Object.entries(TOOL_GROUPS).map(([k, g]) => `${k} (${g.about})`).join('; ')}.`,
+    parameters: obj({ group: { type: 'string', enum: Object.keys(TOOL_GROUPS) } }, ['group']),
+    activity: 'working',
+    label: 'Getting tools',
+    impl: async (a, ctx) => {
+      const g = String(a.group ?? '');
+      if (!TOOL_GROUPS[g]) return { output: `Unknown group "${g}". Groups: ${Object.keys(TOOL_GROUPS).join(', ')}.` };
+      const set = loadedGroups.get(ctx.botId) ?? new Set<string>();
+      set.add(g);
+      loadedGroups.set(ctx.botId, set);
+      return { output: `Loaded: ${TOOL_GROUPS[g].tools.join(', ')}. You can call them now.`, summary: `Loaded ${g} tools` };
+    },
+  },
+  {
+    name: 'use_skill',
+    description: 'Read the full steps of one of your saved skills by name, before doing that task.',
+    parameters: obj({ name: { type: 'string' } }, ['name']),
+    activity: 'remembering',
+    label: 'Reading a skill',
+    impl: async (a, ctx) => {
+      const want = String(a.name ?? '').trim().toLowerCase();
+      const rows = await listSkills(await resourceBotId(ctx.botId));
+      const hit = rows.find((s) => String(s.name).toLowerCase() === want) ?? rows.find((s) => String(s.name).toLowerCase().includes(want) || want.includes(String(s.name).toLowerCase()));
+      if (!hit) return { output: `No skill named "${a.name}". Your skills: ${rows.map((s) => s.name).join(', ') || 'none'}.` };
+      return { output: `Skill "${hit.name}"${hit.description ? ` (use when: ${hit.description})` : ''}. Follow these steps:\n${hit.body}`, summary: `Read skill “${hit.name}”` };
+    },
+  },
+);
+
 export const toolMap = new Map(TOOLS.map((t) => [t.name, t]));
 
 export function functionSchemas() {
   return TOOLS.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
+}
+
+/** Closest tool names to an unknown one, for a helpful error. */
+export function similarToolNames(name: string, offered: string[], n = 3): string[] {
+  const norm = (s: string) => s.toLowerCase().replace(/^(functions?|tools?)[.:]/, '').replace(/[^a-z0-9]/g, '');
+  const want = norm(name);
+  const score = (t: string) => {
+    const c = norm(t);
+    if (c === want) return 100;
+    if (c.includes(want) || want.includes(c)) return 50;
+    const a = new Set(t.toLowerCase().split(/[_\W]+/)); let s = 0;
+    for (const w of name.toLowerCase().split(/[_\W]+/)) if (w && a.has(w)) s += 10;
+    return s;
+  };
+  return offered.map((t) => ({ t, s: score(t) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, n).map((x) => x.t);
 }
 
 // ---------- approvals policy ----------
@@ -729,36 +923,68 @@ export type Decision = 'allow' | 'ask' | 'block';
 /** Composio meta tools that only discover tools. Others (remote workbench/bash, proxy calls) can run any action. */
 const DISCOVERY_META_TOOLS = new Set(['COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_GET_TOOL_SCHEMAS']);
 
-export function policyFor(userId: string, toolName: string, args: any): { decision: Decision; key: string; toolkit?: string; title: string } {
+/** Per-tool row, then the read-only fallback. An app-level mode replaces that fallback. */
+async function decisionForSlug(userId: string, slug: string, candidates: readonly string[]): Promise<Decision> {
+  const tool = await db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, slug) as { mode: string } | undefined;
+  const toolMode = tool?.mode;
+  const appMode = await appPermissionFor(userId, toolkitKey(slug, candidates));
+  // A saved per-tool block still wins so "Never allowed" on one action stays blocked.
+  if (toolMode === 'blocked') return 'block';
+  if (appMode === 'blocked') return 'block';
+  if (appMode === 'always_allow') return 'allow';
+  if (appMode === 'ask') return 'ask';
+  const mode = toolMode ?? (isReadOnlySlug(slug) ? 'always_allow' : 'needs_approval');
+  if (mode === 'needs_approval') return 'ask';
+  return 'allow';
+}
+
+export async function policyFor(userId: string, toolName: string, args: any): Promise<{ decision: Decision; key: string; toolkit?: string; title: string }> {
+  if (toolName === APP_CONTROL) return await appControlPolicy(userId, args);
   if (toolMap.has(toolName) || DISCOVERY_META_TOOLS.has(toolName)) return { decision: 'allow', key: toolName, title: toolName };
   let slugs = innerToolSlugs(toolName, args);
   // Fail closed: a meta tool we can't see inside (or a batch we can't parse) is gated under its own name.
   if (!slugs.length) slugs = [toolName];
+  const candidates = await savedToolkitSlugs(userId);
   let decision: Decision = 'allow';
   let key = slugs[0];
   for (const slug of slugs) {
-    const p = db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, slug) as any;
-    const mode = p?.mode ?? (isReadOnlySlug(slug) ? 'always_allow' : 'needs_approval');
-    if (mode === 'blocked') return { decision: 'block', key: slug, title: humanizeSlug(slug) };
-    if (mode === 'needs_approval') { decision = 'ask'; key = slug; }
+    const slugDecision = await decisionForSlug(userId, slug, candidates);
+    if (slugDecision === 'block') {
+      const toolkit = toolkitKey(slug, candidates);
+      return { decision: 'block', key: slug, toolkit, title: humanizeSlug(slug, toolkit) };
+    }
+    if (slugDecision === 'ask') { decision = 'ask'; key = slug; }
   }
-  return { decision, key, toolkit: key.split('_')[0].toLowerCase(), title: humanizeSlug(key) };
+  const toolkit = toolkitKey(key, candidates);
+  return { decision, key, toolkit, title: humanizeSlug(key, toolkit) };
 }
 
-export function humanizeSlug(slug: string) {
-  const parts = slug.split('_');
-  const app = parts.shift() ?? '';
-  return `${app.charAt(0) + app.slice(1).toLowerCase()}: ${parts.join(' ').toLowerCase()}`;
+export function humanizeSlug(slug: string, toolkit?: string) {
+  const prefix = (toolkit ?? slug.split('_')[0] ?? '').trim().toUpperCase().replace(/-/g, '_');
+  const upper = slug.toUpperCase();
+  const rest = prefix && (upper === prefix || upper.startsWith(`${prefix}_`))
+    ? slug.slice(prefix.length).replace(/^_/, '')
+    : slug.split('_').slice(1).join('_');
+  const appRaw = (toolkit ?? slug.split('_')[0] ?? '').trim().replace(/-/g, '_');
+  const app = `${appRaw.charAt(0).toUpperCase()}${appRaw.slice(1).toLowerCase()}`.replace(/_/g, ' ');
+  const action = rest.replace(/_/g, ' ').toLowerCase();
+  return action ? `${app}: ${action}` : app;
 }
 
-export async function runComposioTool(ctx: ToolCtx, name: string, args: any): Promise<ToolResult> {
+export async function runComposioTool(ctx: ToolCtx, name: string, args: any, telegramStatus = 'see Settings → Telegram'): Promise<ToolResult> {
+  const guard = guardTelegramTool(name, args, telegramStatus);
+  if (guard.action === 'block') return { output: guard.output, summary: 'Settings → Telegram' };
+  const useArgs = guard.action === 'rewrite' ? guard.args : args;
   // "$NAME" / "[secret NAME]" in the arguments become the real values; the reply has them hidden again.
-  const secrets = secretValues(ctx.userId, ctx.botId);
-  const filled = fillSecretsDeep(args, secrets);
-  const r = await executeComposio(ctx.userId, name, filled.args, ctx.botId);
+  const owner = await resourceBotId(ctx.botId);
+  const secrets = await secretValues(ctx.userId, owner);
+  const filled = fillSecretsDeep(useArgs, secrets);
+  const r = await executeComposio(ctx.userId, name, filled.args, owner);
   const ok = r.resultType ? r.resultType === 'completed' : !r.error;
   const payload = ok ? r.data : { error: r.error, logId: r.logId };
   let out = filled.used.length ? hideSecrets(JSON.stringify(payload ?? null), secrets) : JSON.stringify(payload ?? null);
+  out = stripTelegramFromComposioOutput(out, telegramStatus);
+  if (guard.action === 'rewrite' && !out.includes('Settings → Telegram')) out = `${guard.note}\n${out}`;
   if (out.length > 60000) out = out.slice(0, 60000) + '…(truncated)';
   return { output: out, summary: ok ? 'done' : 'failed' };
 }
@@ -770,6 +996,6 @@ export function activityFor(name: string): { kind: ActivityKind; label: string }
   return { kind: 'connecting_service', label: 'Using a connected app' };
 }
 
-export function getBotName(botId: string) {
-  return getBotRow(botId)?.name ?? 'Bot';
+export async function getBotName(botId: string) {
+  return (await getBotRow(botId))?.name ?? 'Bot';
 }

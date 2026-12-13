@@ -4,9 +4,9 @@ import { db } from './db.js';
 import { env } from './env.js';
 import { userFromCookieHeader } from './lib/auth.js';
 import { vncAuthResponse } from './lib/des.js';
-import net from 'node:net';
 import { orgo } from './orgo.js';
-import { dockerBox, isDockerId } from './box/docker.js';
+import { isDockerId } from './box/docker.js';
+import { openVnc } from './box/host.js';
 import { screenFor } from './computer.js';
 import { viewerClosed, viewerOpened } from './idle.js';
 
@@ -128,7 +128,7 @@ const sameHost = (origin: string, host: string | undefined) => {
 export function attachVncRelay(server: Server) {
   const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : false) });
 
-  server.on('upgrade', (req: IncomingMessage, socket, head) => {
+  server.on('upgrade', async (req: IncomingMessage, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const m = url.pathname.match(/^\/api\/bots\/([^/]+)\/screen$/);
     if (!m) return; // not ours
@@ -139,8 +139,8 @@ export function attachVncRelay(server: Server) {
       socket.destroy();
       return;
     }
-    const user = userFromCookieHeader(req.headers.cookie);
-    const bot = user ? (db.prepare('SELECT * FROM bots WHERE id=? AND user_id=?').get(m[1], user.id) as any) : null;
+    const user = await userFromCookieHeader(req.headers.cookie);
+    const bot = user ? (await db.prepare('SELECT * FROM bots WHERE id=? AND user_id=?').get(m[1], user.id) as any) : null;
     if (!user || !bot) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
@@ -179,13 +179,11 @@ async function relay(client: WebSocket, userId: string, botId: string, mode: 'wa
       if (client.readyState === WebSocket.OPEN) client.send(data);
     };
     if (isDockerId(computerId)) {
-      const port = await dockerBox.vncPort(computerId, screenId);
-      const sock = net.connect({ host: '127.0.0.1', port });
-      upstream = { send: (b) => sock.write(b), close: () => sock.destroy() };
-      sock.on('data', onData);
-      sock.on('close', () => { fromUp.close(new Error('upstream closed')); closeAll(1000, 'upstream closed'); });
-      sock.on('error', (e) => { fromUp.close(e); closeAll(1011, String(e)); });
-      await new Promise<void>((res, rej) => { sock.once('connect', () => res()); sock.once('error', rej); });
+      // The owner's desktop app (Computer Host) or the server's own Docker.
+      const pipe = await openVnc(userId, computerId, screenId);
+      upstream = { send: (b) => pipe.send(b), close: () => pipe.close() };
+      pipe.onData(onData);
+      pipe.onEnd((e) => { fromUp.close(e ?? new Error('upstream closed')); closeAll(e ? 1011 : 1000, e ? String(e.message) : 'upstream closed'); });
     } else {
       const upUrl = `wss://www.orgo.ai/desktops/${computerId}/ws/websockify?token=${encodeURIComponent(password)}${screenId !== 'default' ? `&screen=${encodeURIComponent(screenId)}` : ''}`;
       const ws = new WebSocket(upUrl, ['binary']);

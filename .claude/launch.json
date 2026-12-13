@@ -1,0 +1,66 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "server",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.env",
+        "--import",
+        "tsx",
+        "server/src/index.ts"
+      ],
+      "port": 8787
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "-w",
+        "web"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "server-no-docker",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.env",
+        "--import",
+        "tsx",
+        "server/src/index.ts"
+      ],
+      "env": {
+        "LOCAL_DOCKER": "0",
+        "DATABASE_URL": "memory://",
+        "PORT": "8797",
+        "SERVER_URL": "http://localhost:8797",
+        "APP_URL": "http://localhost:8797",
+        "DEV_LOGIN": "1",
+        "TEAMMATES_NO_SCHEDULER": "1"
+      },
+      "port": 8797
+    },
+    {
+      "name": "server-own-docker",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.env",
+        "--import",
+        "tsx",
+        "server/src/index.ts"
+      ],
+      "env": {
+        "DATABASE_URL": "memory://",
+        "PORT": "8797",
+        "SERVER_URL": "http://localhost:8797",
+        "APP_URL": "http://localhost:8797",
+        "DEV_LOGIN": "1",
+        "TEAMMATES_NO_SCHEDULER": "1"
+      },
+      "port": 8797
+    }
+  ]
+}

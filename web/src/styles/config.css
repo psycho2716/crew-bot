@@ -294,6 +294,12 @@
 .setup-modal__body { padding: 0 20px 20px; max-height: min(70vh, 640px); overflow-y: auto; }
 .create-modal__alt { display: inline-flex; gap: 12px; }
 .cfg-select { width: auto; max-width: 240px; flex-shrink: 0; }
+.cfg-select--perm { height: 30px; max-width: 180px; padding: 0 8px; font-size: 12px; }
+/* Connected apps: name and description wrap on the left; every permission select shares one fixed column. */
+.cfg-row--app { display: grid; grid-template-columns: auto minmax(0, 1fr) 180px; align-items: center; }
+.cfg-row--app .cfg-row__title,
+.cfg-row--app .cfg-row__sub { white-space: normal; overflow: visible; text-overflow: unset; overflow-wrap: break-word; }
+.cfg-row--app .cfg-select--perm { width: 100%; min-width: 0; max-width: none; }
 .cfg-row__sub.is-error { color: var(--color-danger-text); }
 
 /* ---- Website logins ---- */
@@ -441,3 +447,4 @@
   .usage-week { min-width: 0; }
   .usage-week__label { font-size: 9px; max-width: 100%; overflow: hidden; text-overflow: clip; }
 }
+.cfg-item__tag { margin-left: 8px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--color-text-secondary); background: var(--color-background-secondary, rgba(127,127,127,.12)); vertical-align: 1px; }

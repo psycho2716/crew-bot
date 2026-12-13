@@ -113,6 +113,10 @@
 .signin__divider { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
 .signin__divider::before, .signin__divider::after { content: ''; flex: 1; height: 0.5px; background: var(--color-border-secondary); }
 .signin__error { padding: 12px 0 0; text-align: center; }
+.signin__or { width: 100%; margin: 20px 0 8px; }
+.signin__or + .signin__dev { margin-top: 0; }
+.signin__hint { margin: 0 0 4px; font-size: 13px; line-height: 18px; text-align: center; color: var(--color-text-secondary); }
+.signin__code { text-align: center; font-size: 18px; letter-spacing: 6px; }
 .signin__foot { margin: 24px 0 0; font-size: 12px; line-height: 16px; color: var(--color-text-quaternary); }
 
 /* new group chat */
@@ -181,3 +185,34 @@
 .teach-add:hover { background: var(--color-bg-tertiary); color: var(--color-ink); }
 .teach-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-ink); }
 .teach-error { padding: 8px 12px; border-radius: 10px; background: var(--color-danger-bg); color: var(--color-danger-text); font-size: 13px; }
+
+/* ---------- file viewer: preview an attachment in the app ---------- */
+.file-viewer { width: min(960px, calc(100vw - 48px)); height: min(760px, calc(100vh - 48px)); }
+.file-viewer__header { gap: 8px; padding: 12px 52px 12px 16px; }
+.file-viewer__title { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+.file-viewer__title .modal__title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-viewer__meta { font-size: 12px; color: var(--color-text-tertiary); flex-shrink: 0; }
+.file-viewer__btn { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-full); flex-shrink: 0; }
+.file-viewer__btn:hover { background: var(--color-bg-hover); }
+.file-viewer__body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; background: var(--color-bg-pane); }
+.file-viewer__body img, .file-viewer__body video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.file-viewer__body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.file-viewer__body audio { width: min(480px, 90%); }
+.file-viewer__body.is-text { align-items: stretch; justify-content: stretch; }
+.file-viewer__body pre { margin: 0; padding: 16px; width: 100%; font: 12px/1.55 var(--font-mono, ui-monospace, monospace); color: var(--color-ink); white-space: pre-wrap; word-break: break-word; }
+.file-viewer__empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px; font-size: 13px; color: var(--color-text-secondary); text-align: center; }
+.attach-chip__open { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border-radius: 8px; text-align: left; cursor: zoom-in; }
+.attach-chip__open:focus-visible { outline: 2px solid var(--color-accent, currentColor); outline-offset: 2px; }
+.bubble__images button { padding: 0; border: 0; background: none; cursor: zoom-in; }
+button.file-chip { font-family: inherit; border: 0; cursor: pointer; text-align: left; }
+.file-viewer__body.is-docx { align-items: stretch; justify-content: stretch; }
+.file-viewer__docx { width: 100%; min-height: 100%; }
+.file-viewer__docx .docx-wrapper { background: transparent; padding: 16px; }
+.file-viewer__docx .docx-wrapper > section.docx { box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35); margin-bottom: 16px; max-width: 100%; }
+.signin__back { align-self: center; margin-top: 4px; }
+.desktop-approve { width: 420px; max-width: calc(100% - 32px); }
+.desktop-approve__body { display: flex; flex-direction: column; gap: 8px; padding: 16px; font-size: 14px; line-height: 20px; }
+.desktop-approve__body p { margin: 0; }
+.desktop-approve__note { font-size: 13px; color: var(--color-text-secondary); }
+
+.signin__logo { display: block; width: 84px; height: 84px; }

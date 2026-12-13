@@ -1,15 +1,16 @@
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { useConfigUI } from '../configStore';
 import { TasksIsland } from './config/TasksView';
 import type { Bot } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
-import { displayName, useStore } from '../store';
+import { displayName, isHelperBot, useStore } from '../store';
 import { api } from '../lib/api';
 import { CostumeAvatar, HALLOWEEN_COSTUMES } from '../avatar/CostumeAvatar';
 import { Icon } from './Icon';
 import { Menu } from './Menu';
 import { UserAvatar } from './UserAvatar';
 import { PHONE, useMedia } from '../lib/media';
+import { DepartmentNameModal, DepartmentSection, departmentMenuItems, groupByDepartment, moveToDepartment, renameDepartmentLocally, useFoldedDepartments } from './Departments';
 
 
 
@@ -37,7 +38,19 @@ const BotRow = memo(function BotRow({ bot, selected, running, awaiting, onSelect
 });
 
 export function Sidebar() {
-  const bots = useStore((s) => s.bots);
+  const roster = useStore((s) => s.bots);
+  const leaked = roster.some(isHelperBot) || isHelperBot({ id: useStore((s) => s.selectedBotId) ?? '' });
+  const bots = leaked ? roster.filter((b) => !isHelperBot(b)) : roster;
+  // Helpers already in memory (from before this filter) leave the roster, and the open chat with them.
+  useEffect(() => {
+    if (!leaked) return;
+    const st = useStore.getState();
+    const next = st.bots.filter((b) => !isHelperBot(b));
+    const openHelper = !!st.selectedBotId && isHelperBot({ id: st.selectedBotId });
+    const selectedBotId = openHelper ? (next.find((b) => b.isPrimary)?.id ?? next[0]?.id ?? null) : st.selectedBotId;
+    useStore.setState({ bots: next, selectedBotId });
+    if (openHelper && selectedBotId) st.selectBot(selectedBotId);
+  }, [leaked]);
   const live = useStore((s) => s.live);
   const storeSelectedBotId = useStore((s) => s.selectedBotId);
   const inTasks = useConfigUI((s) => s.view === 'tasks');
@@ -55,6 +68,27 @@ export function Sidebar() {
 
   const primary = bots.find((b) => b.isPrimary);
   const others = bots.filter((b) => !b.isPrimary).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  const { loose, departments } = groupByDepartment(others);
+  const deptNames = departments.map((d) => d.name);
+  const { folded, toggle: toggleFold, rename: renameFold } = useFoldedDepartments();
+  const [rowMenu, setRowMenu] = useState<string | null>(null);
+  const [newDeptFor, setNewDeptFor] = useState<Bot | null>(null);
+  const needsLook = (b: Bot) => !!live[b.id]?.isRunning || !!live[b.id]?.awaiting || b.unread > 0;
+
+  const row = (b: Bot) =>
+    collapsed ? (
+      <button key={b.id} type="button" className={`bot-rail-item${selectedBotId === b.id ? ' is-selected' : ''}`} onClick={() => selectBot(b.id)} title={displayName(b)}>
+        <BotAvatarFor bot={b} size={36} />
+      </button>
+    ) : (
+      <div key={b.id} className="bot-row-wrap" onContextMenu={(e) => { e.preventDefault(); setRowMenu(b.id); }}>
+        <BotRow bot={b} selected={selectedBotId === b.id} running={!!live[b.id]?.isRunning} awaiting={live[b.id]?.awaiting?.reason ?? null} onSelect={selectBot} />
+        <button type="button" className="bot-row__more" onClick={() => setRowMenu(rowMenu === b.id ? null : b.id)} aria-haspopup="menu" aria-expanded={rowMenu === b.id} aria-label={`${displayName(b)} options`} title="Move to a department">
+          <Icon name="more" size={14} opacity={0.6} />
+        </button>
+        {rowMenu === b.id && <Menu align="right" onClose={() => setRowMenu(null)} items={departmentMenuItems(b, deptNames, () => setNewDeptFor(b))} />}
+      </div>
+    );
 
   return (
     <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`}>
@@ -90,15 +124,20 @@ export function Sidebar() {
           </div>
         )}
         <div className="bot-list">
-          {others.map((b) =>
-            collapsed ? (
-              <button key={b.id} type="button" className={`bot-rail-item${selectedBotId === b.id ? ' is-selected' : ''}`} onClick={() => selectBot(b.id)} title={displayName(b)}>
-                <BotAvatarFor bot={b} size={36} />
-              </button>
-            ) : (
-              <BotRow key={b.id} bot={b} selected={selectedBotId === b.id} running={!!live[b.id]?.isRunning} awaiting={live[b.id]?.awaiting?.reason ?? null} onSelect={selectBot} />
-            ),
-          )}
+          {loose.map(row)}
+          {departments.map((d) => {
+            const isFolded = folded.includes(d.name);
+            if (collapsed) {
+              // The narrow rail: a divider per department; a folded one keeps only what's open.
+              const shown = isFolded ? d.items.filter((b) => b.id === selectedBotId) : d.items;
+              return <div key={d.name} className="dept-rail" title={d.name}><span className="dept-rail__line" />{shown.map(row)}</div>;
+            }
+            return (
+              <DepartmentSection key={d.name} name={d.name} items={d.items} folded={isFolded} onToggle={() => toggleFold(d.name)}
+                attention={d.items.some(needsLook)} renderRow={row} allNames={deptNames} onSelect={selectBot} openId={selectedBotId}
+                onRenamed={(from, to) => { renameDepartmentLocally(from, to); renameFold(from, to); }} />
+            );
+          })}
           {!collapsed && others.length === 0 && (
             <button type="button" className="bot-list__empty" onClick={() => setModal('create')}>
               <span className="bot-list__empty-plus"><Icon name="plus" size={14} opacity={0.66} /></span>
@@ -110,6 +149,10 @@ export function Sidebar() {
           )}
         </div>
       </div>
+      {newDeptFor && (
+        <DepartmentNameModal title={`New department for ${displayName(newDeptFor)}`} taken={deptNames} onClose={() => setNewDeptFor(null)}
+          onSave={(name) => moveToDepartment(newDeptFor, name)} />
+      )}
 
       <div className="sidebar__footer">
         <div className="sidebar__fade" />
