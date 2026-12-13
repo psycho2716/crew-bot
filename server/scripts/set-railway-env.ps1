@@ -33,10 +33,13 @@ foreach ($line in Get-Content $envFile) {
   }
 }
 
-# A fresh session secret for the live server (local sign-ins don't carry over anyway).
-$bytes = New-Object byte[] 48
-[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$values['SESSION_SECRET'] = [Convert]::ToBase64String($bytes)
+# SESSION_SECRET must match the local one: it encrypts the vault secrets, so migrated secrets only decrypt with it.
+foreach ($line in Get-Content $envFile) { if ($line -match '^\s*SESSION_SECRET\s*=\s*(.+)$') { $values['SESSION_SECRET'] = $Matches[1].Trim().Trim('"').Trim("'") } }
+if (-not $values.ContainsKey('SESSION_SECRET')) {
+  $bytes = New-Object byte[] 48
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $values['SESSION_SECRET'] = [Convert]::ToBase64String($bytes)
+}
 
 # The server reads DATABASE_URL; point it at the Supabase pooler (without it the image tries a local embedded database).
 if ($values.ContainsKey('SUPABASE_DB_URL')) { $values['DATABASE_URL'] = $values['SUPABASE_DB_URL'] }

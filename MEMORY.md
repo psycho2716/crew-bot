@@ -2,7 +2,7 @@
 
 The working notes for this project: what it is, how it's run, the rules the owner set, what's done, what's in progress and what's next. Read this before starting work, and update it when something important changes (a decision, a finished phase, a new rule).
 
-Last updated: 2026-12-13 (Supabase Singapore project set up; Computer Host (phase 4) built and checked end to end; new logo on the sign-in page).
+Last updated: 2026-12-14 (live on Vercel + Railway; local data migrated to the Singapore Supabase project).
 
 ## What Crewbot is
 
@@ -145,7 +145,8 @@ Still open:
 - Web: Vercel project `crewbot-app` (team "My Projects"), https://crewbot-app.vercel.app (`crewbot.vercel.app` and `crew-bot.vercel.app` belong to others). Builds from the repo root (`vercel.json`: `npm run build -w web`, output `web/dist`) and rewrites `/api/*` to Railway, so the session cookie stays first-party. Vercel can't proxy WebSockets, so the live screen asks `POST /api/bots/:id/screen-ticket` for a one-time `wss://` address on the Railway server (`screenTicketUrl` in `server/src/vnc.ts`).
 - Server: Railway project "Hobby Projects", service `crewbot-api` (Singapore), https://crewbot-api-production.up.railway.app, healthcheck `/api/health`, uses the Singapore Supabase project. Variables: `SERVER_URL`, `APP_URL` (the Vercel URL), `LOCAL_DOCKER=0`, `DATABASE_URL` = `${{SUPABASE_DB_URL}}` (without it the image tries an embedded database in `/app/data` and crashes), plus the secrets from `server/scripts/set-railway-env.ps1` (reads `.env`, never prints values, makes a new `SESSION_SECRET`, asks for `ALLOWED_EMAILS`; three emails are allowed). The Railway CLI is installed globally and signed in as the owner.
 - The desktop app must point at the Railway URL (its Computer Host is a WebSocket).
-- Still the owner's: Supabase Auth Site URL and redirect URLs for https://crewbot-app.vercel.app, the Google provider, SMTP, and the data migration (blocked while the local server on 8787 holds `data/pg`). Not yet checked: that `/api/events` (SSE) stays open through the Vercel rewrite after signing in.
+- Data migrated 2026-12-14: `npm run db:migrate-to-supabase -w server -- --replace` copied all 9,662 local rows (counts matched) and 25 attachment files into the Singapore project. Railway's `SESSION_SECRET` is the local one, so the vault secrets decrypt there; the env script now copies it from `.env` instead of making a new one. The local install still has its own copy in `data/pg`; from now on the live data is in Supabase, so don't run the local server against the same Telegram bot at the same time as Railway.
+- Still the owner's: Supabase Auth Site URL and redirect URLs for https://crewbot-app.vercel.app, the Google provider, SMTP. Not yet checked: that `/api/events` (SSE) stays open through the Vercel rewrite after signing in.
 
 ## Computer Host (phase 4, built 2026-12-13)
 
