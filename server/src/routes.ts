@@ -3,6 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db, now } from './db.js';
 import { env } from './env.js';
+import { screenTicketUrl } from './vnc.js';
 import { newId } from './lib/ids.js';
 import { hub } from './lib/hub.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, userFromRequest, createWsTicket, type AuthVars } from './lib/auth.js';
@@ -396,6 +397,15 @@ api.post('/computer/ensure', async (c) => {
 api.post('/computer/suspend', async (c) => {
   await suspendComputer(c.get('user').id);
   return c.json({ computer: await computerState(c.get('user').id) });
+});
+
+/** A one-time address for the live screen socket (see screenTicketUrl in vnc.ts). */
+api.post('/bots/:id/screen-ticket', async (c) => {
+  const user = c.get('user');
+  const b = await ownBot(user.id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const mode = c.req.query('mode') === 'control' ? 'control' : 'watch';
+  return c.json({ url: screenTicketUrl(user.id, b.id, mode) });
 });
 
 api.get('/bots/:id/screenshot', async (c) => {

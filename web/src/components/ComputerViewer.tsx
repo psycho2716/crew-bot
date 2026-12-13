@@ -42,8 +42,11 @@ export function ComputerViewer() {
     (async () => {
       const { default: RFB } = await import('@novnc/novnc');
       if (disposed || !screenRef.current) return;
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const url = `${proto}://${location.host}/api/bots/${bot.id}/screen?mode=${mode}`;
+      // Ask for a one-time address: the web app may be served from another origin (Vercel) that can't proxy WebSockets.
+      const ticket = await fetch(`/api/bots/${bot.id}/screen-ticket?mode=${mode}`, { method: 'POST', credentials: 'include' });
+      if (!ticket.ok) throw new Error(`screen ticket ${ticket.status}`);
+      const { url } = (await ticket.json()) as { url: string };
+      if (disposed || !screenRef.current) return;
       rfb = new RFB(screenRef.current, url, { shared: true });
       rfb.viewOnly = mode === 'watch';
       rfb.scaleViewport = true;

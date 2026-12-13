@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { db } from './db.js';
 import { env } from './env.js';
+import { randomBytes } from 'node:crypto';
 import { userFromCookieHeader } from './lib/auth.js';
 import { vncAuthResponse } from './lib/des.js';
 import { orgo } from './orgo.js';
@@ -121,6 +122,29 @@ function msgLength(b: Buffer): number {
   }
 }
 
+/**
+ * One-time tickets for the screen socket. When the web app is served from another origin (Vercel, which proxies
+ * /api but can't carry WebSocket upgrades), the browser connects straight to this server, where it has no session
+ * cookie. It first asks for a ticket over the proxied API (cookie-authenticated), then presents it here.
+ */
+const TICKET_TTL_MS = 30_000;
+const tickets = new Map<string, { userId: string; botId: string; mode: 'watch' | 'control'; exp: number }>();
+
+export function screenTicketUrl(userId: string, botId: string, mode: 'watch' | 'control'): string {
+  const now = Date.now();
+  for (const [k, v] of tickets) if (v.exp < now) tickets.delete(k);
+  const t = randomBytes(24).toString('base64url');
+  tickets.set(t, { userId, botId, mode, exp: now + TICKET_TTL_MS });
+  const base = env.serverUrl.replace(/^http/, 'ws').replace(/\/+$/, '');
+  return `${base}/api/bots/${encodeURIComponent(botId)}/screen?mode=${mode}&ticket=${t}`;
+}
+
+function takeTicket(t: string, botId: string) {
+  const e = tickets.get(t);
+  tickets.delete(t);
+  return e && e.exp >= Date.now() && e.botId === botId ? e : null;
+}
+
 const sameHost = (origin: string, host: string | undefined) => {
   try { return !!host && new URL(origin).host === host; } catch { return false; }
 };
@@ -139,14 +163,16 @@ export function attachVncRelay(server: Server) {
       socket.destroy();
       return;
     }
-    const user = await userFromCookieHeader(req.headers.cookie);
+    const ticketParam = url.searchParams.get('ticket');
+    const ticket = ticketParam ? takeTicket(ticketParam, m[1]) : null;
+    const user = ticketParam ? (ticket ? { id: ticket.userId } : null) : await userFromCookieHeader(req.headers.cookie);
     const bot = user ? (await db.prepare('SELECT * FROM bots WHERE id=? AND user_id=?').get(m[1], user.id) as any) : null;
     if (!user || !bot) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
-    const mode = url.searchParams.get('mode') === 'control' ? 'control' : 'watch';
+    const mode = ticket ? ticket.mode : url.searchParams.get('mode') === 'control' ? 'control' : 'watch';
     wss.handleUpgrade(req, socket, head, (client) => relay(client, user.id, bot.id, mode));
   });
 }
