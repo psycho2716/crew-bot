@@ -2,7 +2,7 @@
 # Run from the repo root:  powershell -ExecutionPolicy Bypass -File server/scripts/set-railway-env.ps1
 # Needs the Railway CLI signed in (this script runs `railway login` if it isn't).
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'  # native tools write warnings to stderr; exit codes are checked instead
 $ProjectId = 'b07cdceb-a9e2-4af7-8bbe-d65bde8d6757'   # Hobby Projects
 $ServiceId = 'ef063d15-0589-41ea-913d-47e83ec6dac1'   # crewbot-api
 $Environment = 'production'
@@ -15,7 +15,7 @@ $Keys = @(
   'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_DB_URL'
 )
 
-function Invoke-Railway { & npx -y @railway/cli @args }
+function Invoke-Railway { if (Get-Command railway -ErrorAction SilentlyContinue) { & railway @args } else { & npx -y @railway/cli @args } }
 
 Invoke-Railway whoami *> $null
 if ($LASTEXITCODE -ne 0) { Invoke-Railway login; if ($LASTEXITCODE -ne 0) { throw 'Railway sign-in failed.' } }
@@ -37,6 +37,9 @@ foreach ($line in Get-Content $envFile) {
 $bytes = New-Object byte[] 48
 [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $values['SESSION_SECRET'] = [Convert]::ToBase64String($bytes)
+
+# The server reads DATABASE_URL; point it at the Supabase pooler (without it the image tries a local embedded database).
+if ($values.ContainsKey('SUPABASE_DB_URL')) { $values['DATABASE_URL'] = $values['SUPABASE_DB_URL'] }
 
 $emails = Read-Host 'Email address(es) allowed to sign up, comma-separated'
 if ($emails.Trim()) { $values['ALLOWED_EMAILS'] = $emails.Trim() }

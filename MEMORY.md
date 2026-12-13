@@ -139,6 +139,14 @@ Still open:
 4. Then: migrate the data, deploy to Railway, build the installer with the Railway URL.
 5. Later: code signing; macOS/Linux desktop builds.
 
+## Live deploy (done 2026-12-13)
+
+- Code is on GitHub `psycho2716/crew-bot` `main`. Railway and Vercel both deploy on every push to `main`.
+- Web: Vercel project `crewbot-app` (team "My Projects"), https://crewbot-app.vercel.app (`crewbot.vercel.app` and `crew-bot.vercel.app` belong to others). Builds from the repo root (`vercel.json`: `npm run build -w web`, output `web/dist`) and rewrites `/api/*` to Railway, so the session cookie stays first-party. Vercel can't proxy WebSockets, so the live screen asks `POST /api/bots/:id/screen-ticket` for a one-time `wss://` address on the Railway server (`screenTicketUrl` in `server/src/vnc.ts`).
+- Server: Railway project "Hobby Projects", service `crewbot-api` (Singapore), https://crewbot-api-production.up.railway.app, healthcheck `/api/health`, uses the Singapore Supabase project. Variables: `SERVER_URL`, `APP_URL` (the Vercel URL), `LOCAL_DOCKER=0`, `DATABASE_URL` = `${{SUPABASE_DB_URL}}` (without it the image tries an embedded database in `/app/data` and crashes), plus the secrets from `server/scripts/set-railway-env.ps1` (reads `.env`, never prints values, makes a new `SESSION_SECRET`, asks for `ALLOWED_EMAILS`; three emails are allowed). The Railway CLI is installed globally and signed in as the owner.
+- The desktop app must point at the Railway URL (its Computer Host is a WebSocket).
+- Still the owner's: Supabase Auth Site URL and redirect URLs for https://crewbot-app.vercel.app, the Google provider, SMTP, and the data migration (blocked while the local server on 8787 holds `data/pg`). Not yet checked: that `/api/events` (SSE) stays open through the Vercel rewrite after signing in.
+
 ## Computer Host (phase 4, built 2026-12-13)
 
 - Local Docker computers can run on the user's PC through the desktop app, so a server on Railway (no Docker) can still use them.

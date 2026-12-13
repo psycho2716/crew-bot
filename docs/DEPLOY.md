@@ -54,6 +54,7 @@ After the move, don't keep running the local server against the same Telegram bo
    | `COMPOSIO_API_KEY` | required |
    | `XAI_API_KEY`, `ORGO_API_KEY`, `ORGO_WORKSPACE_ID`, `GEMINI_API_KEY` | as you use them |
    | `LOCAL_DOCKER` | `0`: the server has no Docker of its own, so Local Docker computers always go to your desktop app |
+   | `APP_URL` | the web app's address when it is served elsewhere (for example `https://crewbot-app.vercel.app`) |
 
    Leave `HOST`, `PORT` and `DEV_LOGIN` unset: the image listens on `0.0.0.0:8080`, and dev sign-in only works on localhost.
 3. Deploy. Check `https://<your-url>/api/health` answers `{"ok":true}`, then sign in.
@@ -82,3 +83,13 @@ $env:CREWBOT_SERVER_URL = "https://crewbot.up.railway.app"; npm run dist
 
 - Local: `npm test -w server` (all pass), `npm run typecheck`, `npm run build`.
 - Docker image: `docker build -t crewbot .`, then run it with `DATABASE_URL=memory://` and the required variables, and open `/api/health`.
+
+## Web app on Vercel (optional)
+
+The live setup serves the web app from Vercel (`crewbot-app`) and the server from Railway (`crewbot-api`).
+- `vercel.json` at the repo root builds `web` and rewrites `/api/*` to the Railway server, so the browser only talks to the Vercel origin and the session cookie stays first-party.
+- Vercel can't proxy WebSockets. The live screen first asks `POST /api/bots/:id/screen-ticket` (through the rewrite) for a one-time `wss://` address on the Railway server.
+- On Railway, set `APP_URL` to the Vercel address and `SERVER_URL` to the Railway address. `server/scripts/set-railway-env.ps1` copies the secrets from `.env` (and sets `DATABASE_URL` from `SUPABASE_DB_URL`).
+- In Supabase Auth, use the Vercel address as the Site URL and add it to the redirect URLs.
+- The desktop app connects to the Railway address, not Vercel.
+
