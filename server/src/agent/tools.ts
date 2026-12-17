@@ -6,6 +6,7 @@ import { BOX_ROOT, chromeScript, devtoolsPort, screenFor } from '../computer.js'
 import { PLAYWRIGHT_TOOL_SPECS } from './playwright-tools.js';
 import { runPlaywright } from '../playwright.js';
 import { NEEDS_DOCTOOLS, ensureDocTools } from '../doctools.js';
+import { viewImageOnComputer } from './view-image.js';
 import { appendRow, getBotRow, listRoutines, toRoutine, describeCron } from '../store.js';
 import { getAttachment, readAttachment, safeName } from '../attachments.js';
 import { appPermissionFor, savedToolkitSlugs, toolkitKey } from '../app-permissions.js';
@@ -354,6 +355,28 @@ export const TOOLS: ToolDef[] = [
       }, false);
       const out = maskSecrets(maskSecrets(r.output ?? '', secrets), await loginValues(ctx.userId, ctx.botId)).slice(-20000);
       return { output: JSON.stringify({ exit_code: r.exit_code, output: out }), summary: `exit ${r.exit_code}` };
+    },
+  },
+  {
+    name: 'view_image',
+    description: 'Look at a picture on your computer yourself: a PNG/JPG/GIF/WEBP file, or one page of a PDF (give page). Use it for charts, photos, diagrams, screenshots and scanned pages in documents, where the text alone is not enough. To find the pictures in a PDF first, run `teammates-doc images FILE.pdf OUTDIR` in the shell.',
+    parameters: obj({ path: { type: 'string', description: 'Absolute path on your computer' }, page: { type: 'integer', description: 'PDF page number, from 1 (PDFs only)' } }, ['path']),
+    activity: 'on_its_computer',
+    label: 'Looking at a picture',
+    impl: async (a, ctx) => {
+      const filePath = String(a.path ?? '').trim();
+      if (!filePath.startsWith('/')) return { output: JSON.stringify({ ok: false, error: 'Give the absolute path of the file on your computer.' }), summary: 'No picture' };
+      const page = Number.isFinite(Number(a.page)) ? Number(a.page) : 1;
+      const r = await onScreen(ctx, (c) => viewImageOnComputer(c, filePath, page), false);
+      if (!r.ok) return { output: JSON.stringify({ ok: false, error: r.error }), summary: 'Could not open the picture' };
+      const what = r.pages ? `Page ${page} of ${r.pages} of ${filePath}` : filePath;
+      return {
+        output: [
+          { type: 'input_text', text: `${what}, shown at ${r.width}x${r.height}px.` },
+          { type: 'input_image', image_url: r.dataUrl, detail: 'high' },
+        ],
+        summary: r.pages ? `Looked at page ${page}` : 'Looked at a picture',
+      };
     },
   },
   {

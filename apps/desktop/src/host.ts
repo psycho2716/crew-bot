@@ -50,7 +50,7 @@ const unpack = (v: any): any => {
   return v;
 };
 
-const DEFAULTS: WelcomeDocker = { image: 'teammates-desktop:4', resolution: '1280x800x24', ramGb: 8, cpu: 2 };
+const DEFAULTS: WelcomeDocker = { image: 'teammates-desktop:5', resolution: '1280x800x24', ramGb: 8, cpu: 2 };
 
 /** The server says how to build computers; anything outside these limits falls back to the defaults. */
 function safeDocker(d: any): WelcomeDocker {

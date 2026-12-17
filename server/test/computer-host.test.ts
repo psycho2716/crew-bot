@@ -83,7 +83,7 @@ test('a connected desktop app runs the user’s Docker calls; Buffers survive th
     return { ok: true, value: null };
   });
   assert.equal(a.welcome.userId, alice.id);
-  assert.equal(a.welcome.docker.image, 'teammates-desktop:4');
+  assert.equal(a.welcome.docker.image, 'teammates-desktop:5');
   const st = await host.computerStatusFor(alice.id);
   assert.deepEqual([st.ok, st.via, st.device], [true, 'desktop', 'Test PC']);
 

@@ -41,7 +41,7 @@ RUN sed -i 's/$//' /usr/local/bin/teammates-playwright-install && chmod +x /usr
 # python-docx/openpyxl/python-pptx/PyMuPDF and the teammates-doc helper. Version in step with DOCTOOLS_VERSION
 # in server/src/doctools.ts.
 COPY doctools.sh teammates-doc.py /tmp/doctools/
-RUN sed -i 's/\r$//' /tmp/doctools/doctools.sh && bash /tmp/doctools/doctools.sh 1 /tmp/doctools/teammates-doc.py && rm -rf /tmp/doctools
+RUN sed -i 's/\r$//' /tmp/doctools/doctools.sh && bash /tmp/doctools/doctools.sh 2 /tmp/doctools/teammates-doc.py && rm -rf /tmp/doctools
 
 COPY screen.sh /usr/local/bin/teammates-screen
 COPY start.sh /usr/local/bin/teammates-start

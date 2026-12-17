@@ -10,7 +10,7 @@ import { orgo } from './orgo.js';
  */
 
 /** Keep in step with the RUN line in docker/desktop/Dockerfile. */
-export const DOCTOOLS_VERSION = '1';
+export const DOCTOOLS_VERSION = '2';
 const DIR = fileURLToPath(new URL('../../docker/desktop/', import.meta.url));
 const STATUS = '/tmp/teammates-doctools.status';
 const PID = '/tmp/teammates-doctools.pid';

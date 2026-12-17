@@ -5,7 +5,9 @@ Office files (.docx .xlsx .pptx) are zips of XML parts. These commands change on
 needs, copy every other part through untouched in the same order, and let the Bot prove it:
 
   teammates-doc inspect FILE                       parts, and the text of each paragraph/run, cell or slide
-  teammates-doc text FILE                          plain text (docx, xlsx, pptx, pdf; OCR for images/scans)
+  teammates-doc text FILE                          plain text (docx, xlsx, pptx, pdf; OCR for scans and for pictures in PDFs)
+  teammates-doc images PDF OUTDIR                  save each picture in a PDF (with the text read from it) and render
+                                                   pages that hold pictures or vector charts, so they can be looked at
   teammates-doc replace IN OUT --find A --with B   replace text inside runs, keeping each run's formatting
   teammates-doc set-cell IN OUT --sheet S --cell B4 --value V    change one spreadsheet cell in place
   teammates-doc fill TEMPLATE OUT --data data.json fill a {{ jinja }} .docx template (docxtpl)
@@ -367,18 +369,100 @@ def cmd_text(a):
     elif e == '.pdf':
         import pymupdf as fitz
         doc = fitz.open(a.file)
+        read = 0
         for i, page in enumerate(doc):
             t = page.get_text('text')
-            if len(t.strip()) < 20:  # scanned page: OCR it
+            scanned = len(t.strip()) < 20
+            if scanned:  # scanned page: OCR it
                 with tempfile.TemporaryDirectory() as d:
                     png = os.path.join(d, 'p.png')
                     page.get_pixmap(dpi=300).save(png)
                     t = ocr(png)
             print(f'[page {i + 1}]\n{t}')
+            if scanned:
+                continue
+            # Pictures on text pages (screenshots, scanned inserts, charts saved as images): read the text in them too.
+            for j, (xref, w, h, _r) in enumerate(pdf_images(doc, page, TEXT_OCR_MIN_SIDE), start=1):
+                if read >= TEXT_OCR_MAX_IMAGES:
+                    break
+                read += 1
+                with tempfile.TemporaryDirectory() as d:
+                    png = os.path.join(d, 'i.png')
+                    save_pdf_image(doc, xref, png)
+                    it = ocr_short(png)
+                print(f'[picture {j} on page {i + 1}, {w}x{h}] ' + (f'text in it: {it}' if it else 'no readable text; to see what it shows, run `teammates-doc images` and open it with view_image'))
+            if len(page.get_drawings()) >= VECTOR_FIGURE_DRAWINGS:
+                print(f'[page {i + 1} has a chart or diagram drawn as vectors; open the page with view_image to see it]')
     elif e in ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.webp'):
         print(ocr(a.file))
     else:
         die('text handles docx, xlsx, pptx, pdf and images')
+
+
+# ---------- pictures inside PDFs ----------
+
+MIN_IMAGE_SIDE = 48          # smaller images are icons and bullets
+TEXT_OCR_MIN_SIDE = 120      # `text` reads pictures at least this big
+TEXT_OCR_MAX_IMAGES = 30     # and at most this many per document, to stay fast
+VECTOR_FIGURE_DRAWINGS = 40  # a page with this many vector drawings likely holds a chart or diagram
+
+
+def pdf_images(doc, page, min_side):
+    """Pictures on a page, biggest first: (xref, width, height, rect)."""
+    seen, out = set(), []
+    for info in page.get_images(full=True):
+        xref, w, h = info[0], info[2], info[3]
+        if xref in seen or min(w, h) < min_side:
+            continue
+        seen.add(xref)
+        rects = page.get_image_rects(xref)
+        out.append((xref, w, h, rects[0] if rects else None))
+    out.sort(key=lambda t: -(t[1] * t[2]))
+    return out
+
+
+def save_pdf_image(doc, xref, path):
+    import pymupdf as fitz
+    pix = fitz.Pixmap(doc, xref)
+    if pix.n - pix.alpha >= 4:  # CMYK and similar: convert so the PNG opens everywhere
+        pix = fitz.Pixmap(fitz.csRGB, pix)
+    pix.save(path)
+
+
+def ocr_short(path, limit=1500):
+    t = ' '.join(ocr(path).split())
+    return t[:limit] + ('...' if len(t) > limit else '')
+
+
+def cmd_images(a):
+    import pymupdf as fitz
+    if ext(a.file) != '.pdf':
+        die('images handles PDF files')
+    os.makedirs(a.outdir, exist_ok=True)
+    doc = fitz.open(a.file)
+    index, n_img, figure_pages = [], 0, []
+    for pno, page in enumerate(doc, start=1):
+        imgs = pdf_images(doc, page, MIN_IMAGE_SIDE)
+        vector = len(page.get_drawings()) >= VECTOR_FIGURE_DRAWINGS
+        for i, (xref, w, h, rect) in enumerate(imgs, start=1):
+            path = os.path.join(a.outdir, f'p{pno}-img{i}.png')
+            save_pdf_image(doc, xref, path)
+            text = '' if a.no_ocr else ocr_short(path)
+            index.append({'page': pno, 'file': path, 'width': w, 'height': h,
+                          'where': [round(v) for v in rect] if rect else None, 'text': text})
+            n_img += 1
+            print(f'page {pno} picture {i}: {path} ({w}x{h})' + (f'\n  text in it: {text}' if text else '\n  (no readable text in it)'))
+        if imgs or vector:
+            path = os.path.join(a.outdir, f'page-{pno}.png')
+            page.get_pixmap(dpi=a.dpi).save(path)
+            figure_pages.append(pno)
+            index.append({'page': pno, 'file': path, 'kind': 'whole page', 'vector_figure': vector})
+            print(f'page {pno} whole page: {path}' + ('  (has a chart or diagram drawn as vectors)' if vector else ''))
+    with open(os.path.join(a.outdir, 'index.json'), 'w', encoding='utf-8') as f:
+        json.dump(index, f, indent=1)
+    print(f'\n{n_img} picture(s) on {len(figure_pages)} page(s); list in {os.path.join(a.outdir, "index.json")}.')
+    if index:
+        print('To see a picture, chart or page yourself, open it with the view_image tool (PNG path, or the PDF with a page number).')
 
 
 # ---------- verify ----------
@@ -518,6 +602,8 @@ def main():
     sub = p.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('inspect'); s.add_argument('file'); s.set_defaults(fn=cmd_inspect)
     s = sub.add_parser('text'); s.add_argument('file'); s.set_defaults(fn=cmd_text)
+    s = sub.add_parser('images'); s.add_argument('file'); s.add_argument('outdir'); s.add_argument('--dpi', type=int, default=110)
+    s.add_argument('--no-ocr', action='store_true'); s.set_defaults(fn=cmd_images)
     s = sub.add_parser('replace'); s.add_argument('input'); s.add_argument('output')
     s.add_argument('--find', required=True); s.add_argument('--with', dest='replacement', required=True)
     s.add_argument('--part', help='only this part, e.g. word/document.xml'); s.add_argument('--count', type=int, help='at most this many replacements')

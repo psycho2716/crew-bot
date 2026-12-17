@@ -83,14 +83,14 @@ export const DOCUMENTS_SKILL: BuiltinSkill = {
   name: 'documents',
   description: 'Use for any Word, Excel, PowerPoint, PDF or scanned document: reading, editing in place, filling a template, converting, or checking how it looks.',
   body: `Tools on your computer (they install themselves on first use; that can take a few minutes once). Work on a copy in ${BOX_ROOT}/files/, never over the original.
-- Read: \`teammates-doc text F\` (docx, xlsx, pptx, pdf; OCR for scans and images). \`teammates-doc inspect F\` lists the XML parts and every paragraph's runs, cell or slide text.
+- Read: \`teammates-doc text F\` (OCR for scans and PDF pictures). PDF pictures/charts: \`teammates-doc images F.pdf DIR\`, then view_image. \`teammates-doc inspect F\` lists the XML parts and every paragraph's runs, cell or slide text.
 - Edit text in place: \`teammates-doc replace IN OUT --find "old" --with "new" [--part word/document.xml] [--count 1]\`. It edits only the matching <w:t>/<a:t>/cell runs, keeps rPr/pPr, re-zips the same parts in the same order, and prints every edit as JSON. A "warning" means the match spanned runs with different formatting: check it.
 - One spreadsheet cell: \`teammates-doc set-cell IN OUT --sheet "Sheet1" --cell B4 --value 1200\` (keeps the cell's style).
-- Anything else (moving a drawing, a table cell's shading): unzip, edit only that element with \`docpython\` + lxml, re-zip with the same order. \`docpython\` has python-docx, openpyxl, python-pptx, docxtpl, PyMuPDF, pdfplumber, pypdf, pandas; \`docnode\` has mammoth, pdf-parse, exceljs, docx, pptxgenjs.
+- Anything else (moving a drawing, a table cell's shading): unzip, edit only that element with \`docpython\` + lxml, re-zip in the same order. \`docpython\` has python-docx, openpyxl, python-pptx, docxtpl, PyMuPDF, pdfplumber, pypdf, pandas; \`docnode\` has mammoth, pdf-parse, exceljs, docx, pptxgenjs.
 - New document from a template: copy the template and fill it. Jinja tags ({{ name }}): \`teammates-doc fill TEMPLATE OUT --data data.json\`. Plain placeholders: \`teammates-doc replace\`. Never rebuild a template's look from scratch. To add list items or table rows, deep-copy a paragraph or row the template already has (its filled example if there is one) and change only its text; a new list inside a table cell needs its own <w:num> with startOverride 1, or its numbering continues from the cell before.
 - Verify every edit: \`teammates-doc diff ORIG OUT\` (only the intended parts and elements may differ), \`teammates-doc compare ORIG OUT ${BOX_ROOT}/files/cmp\` (renders both with LibreOffice and compares each page; look at diff-pageN.png, the changed box must be only where you edited), \`teammates-doc check OUT\` (opens cleanly). \`teammates-doc render F DIR\` makes a PDF and page PNGs to look at.
 - PDF: pdftotext, pdftoppm, qpdf, PyMuPDF. Convert: \`soffice --headless --convert-to pdf|docx|xlsx F\`.
-- Long files: search with \`teammates-doc text F | grep -n\` and read the parts you need instead of the whole file.
+- Long files: \`teammates-doc text F | grep -n\`, then read only what you need.
 Send the finished file with save_file, and say what changed, old → new and where, with the diff and compare results as proof.`,
 };
 

@@ -11,7 +11,7 @@ import { makeDocker } from './docker-core.js';
 export { DOCKER_PREFIX, DockerError, boxNameFor, isDockerId } from './docker-core.js';
 
 /** Ubuntu 24.04 desktop (docker/desktop). Bump the tag when the Dockerfile changes so computers get rebuilt. */
-export const DOCKER_IMAGE = process.env.TEAMMATES_DOCKER_IMAGE ?? 'teammates-desktop:4';
+export const DOCKER_IMAGE = process.env.TEAMMATES_DOCKER_IMAGE ?? 'teammates-desktop:5';
 
 const local = makeDocker({
   image: DOCKER_IMAGE,
