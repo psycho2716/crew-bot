@@ -33,6 +33,7 @@ import { importApi } from './importer.js';
 import { startIdleWatcher } from './idle.js';
 import { startMemoryConsolidation } from './agent/memory.js';
 import { importSqliteOnFirstStart } from './import-sqlite.js';
+import { closeInterruptedAutoTasks } from './agent/auto-task.js';
 
 // A background job that fails (a timer, an event handler) is logged; it must not take the whole server down.
 process.on('unhandledRejection', (e: any) => console.error('[server] unhandled rejection:', e?.stack ?? e));
@@ -92,6 +93,7 @@ await initProactive(enqueue);
 } else console.log('[teammates] scheduler disabled (TEAMMATES_NO_SCHEDULER=1)');
 startIdleWatcher();
 startMemoryConsolidation();
+void closeInterruptedAutoTasks().then((n) => { if (n) console.log(`[tasks] ${n} automatic task(s) interrupted by the restart marked as needing input`); }).catch((e) => console.warn('[tasks] could not close interrupted tasks', e?.message ?? e));
 
 // Graceful shutdown
 // Railway sends SIGTERM on every deploy. Stop taking requests, close the database pool, then exit.

@@ -45,6 +45,8 @@ export const voiceApi = {
   turn: (botId: string, callId: string, input: { say?: string; note?: string; results?: { id: string; output: string }[]; quiet?: boolean }) =>
     post<{ text: string; toolCalls: { id: string; name: string; args: unknown }[] }>('/turn', { botId, callId, ...input }),
   tool: (botId: string, callId: string, name: string, args: unknown) => post<{ output: string; taskSeq?: number }>('/tool', { botId, callId, name, args }),
+  /** One caller utterance for Voice ID (16-bit mono PCM, base64). */
+  speaker: (botId: string, callId: string, sampleRate: number, pcm: string) => post<{ status?: string; skipped?: boolean }>('/speaker', { botId, callId, sampleRate, pcm }),
   end: (botId: string, callId: string, transcript: { role: 'user' | 'assistant'; text: string }[], error?: string) => post<{ ok: true }>('/end', { botId, callId, transcript, error }),
   /** Best-effort end on tab close. */
   endBeacon: (botId: string, callId: string, transcript: { role: 'user' | 'assistant'; text: string }[]) => {
@@ -56,7 +58,8 @@ export const voiceApi = {
     const buf = await res.arrayBuffer();
     return new Int16Array(buf, 0, buf.byteLength >> 1);
   },
-  async transcribe(blob: Blob, language?: string): Promise<string> {
+  /** Text of a recording; `voiceCheck` is the server's one-time Voice ID result id, sent back with the message. */
+  async transcribe(blob: Blob, language?: string): Promise<{ text: string; voiceCheck?: string }> {
     const fd = new FormData();
     if (language) fd.append('language', language);
     const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
@@ -67,6 +70,7 @@ export const voiceApi = {
       try { msg = ((await res.json()) as { error?: string }).error ?? msg; } catch { /* not json */ }
       throw new Error(msg);
     }
-    return ((await res.json()) as { text: string }).text;
+    const j = (await res.json()) as { text: string; voiceCheck?: string };
+    return { text: j.text, voiceCheck: j.voiceCheck };
   },
 };

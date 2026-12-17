@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:import-sqlite": "tsx --env-file=../.env scripts/import-sqlite.ts",
     "db:migrate-to-supabase": "tsx --env-file=../.env scripts/migrate-to-supabase.ts",
-    "test": "node --import tsx --test test/telegram.test.ts test/telegram-guard.test.ts test/multitask.test.ts test/bot-message.test.ts test/app-permissions.test.ts test/smarter-bots.test.ts test/builtin-access.test.ts test/handoffs.test.ts test/privacy-links.test.ts test/supabase-auth.test.ts test/computer-host.test.ts"
+    "test": "node --import tsx --test test/telegram.test.ts test/telegram-guard.test.ts test/multitask.test.ts test/bot-message.test.ts test/app-permissions.test.ts test/smarter-bots.test.ts test/builtin-access.test.ts test/handoffs.test.ts test/privacy-links.test.ts test/supabase-auth.test.ts test/computer-host.test.ts test/voiceprint.test.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
@@ -29,6 +29,7 @@
     "croner": "^11.0.0",
     "hono": "^4.13.17",
     "jose": "^6.3.1",
+    "onnxruntime-node": "^1.31.1",
     "openai": "^7.53.0",
     "postgres": "^4.3.0",
     "ws": "^8.22.2",

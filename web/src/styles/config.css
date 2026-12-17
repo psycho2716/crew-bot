@@ -448,3 +448,7 @@
   .usage-week__label { font-size: 9px; max-width: 100%; overflow: hidden; text-overflow: clip; }
 }
 .cfg-item__tag { margin-left: 8px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--color-text-secondary); background: var(--color-background-secondary, rgba(127,127,127,.12)); vertical-align: 1px; }
+
+/* Settings → Voice → Voice ID enrolment */
+.voice-id { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.voice-id__sentence { margin: 0; font-size: 17px; line-height: 26px; color: var(--color-text-primary); }

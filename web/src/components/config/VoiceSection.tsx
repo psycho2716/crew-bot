@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { configApi, type GeminiState } from '../../lib/configApi';
 import { ConfirmButton, Field } from './ui';
 import { ModelCombo } from './ModelCombo';
+import { VoiceIdSection } from './VoiceIdSection';
 
 /** Settings → Voice: set up Gemini Live so Bots can use it for voice calls. */
 export function VoiceSection() {
@@ -35,6 +36,8 @@ export function VoiceSection() {
         <h1>Voice</h1>
         <p>Voice calls use the app’s built-in voice by default. Add a Gemini API key to let Bots take calls with Gemini Live instead.</p>
       </div>
+
+      <VoiceIdSection />
 
       <section className="cfg-section">
         <div className="cfg-card">

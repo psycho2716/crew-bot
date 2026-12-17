@@ -94,6 +94,8 @@ export interface MessageBody {
   reactions?: Reaction[];
   /** Sensitive details taken out of this message before the AI saw it; each is now a saved key. */
   hidden?: HiddenRef[];
+  /** Voice ID result for a spoken message to the primary Bot (only when the account has a voiceprint). */
+  speaker?: { status: 'verified' | 'unverified' | 'unknown'; source: 'dictation' | 'call' | 'telegram' };
 }
 
 /** A detail kept private: the saved key's name and what kind of thing it was ("password"). */
@@ -143,6 +145,8 @@ export type CardBody =
       logo?: string;
       args: unknown;
       status: 'pending' | 'allowed' | 'always' | 'denied' | 'expired';
+      /** Asked only because the voice wasn't recognised: "Always allow" is not offered. */
+      speakerGate?: boolean;
     }
   | {
       type: 'card';

@@ -19,10 +19,13 @@ import { listSkills, matchingSkills, recentUserText } from './skills.js';
 import { childHelper, helperKindLabel, helperTitle, mirrorCardToParent, resourceBotId, setHelperStatus, settleHelper } from './subagents.js';
 import { beginRoomTurn, botsSpeakingIn, endRoomTurn, mirrorAssistant, relayRoomLive } from './rooms.js';
 import { providerFor, type ResolvedProvider } from '../providers/store.js';
+import { dropAutoTask, isWorkBatch, settleAutoTask, startAutoTask } from './auto-task.js';
+import { speakerGated, speakerNote, type SpeakerCheck } from '../voiceprint.js';
 import { streamChat, tagOutput, toChatMessages, toChatTools, toResponsesInput } from '../providers/adapt.js';
 
 export type Trigger =
-  | { type: 'user'; text: string; attachments?: AttachmentRef[]; replyTo?: ReplyRef }
+  /** `speaker`: the server's Voice ID check of a spoken request (absent for typed text). */
+  | { type: 'user'; text: string; attachments?: AttachmentRef[]; replyTo?: ReplyRef; speaker?: SpeakerCheck }
   | { type: 'routine'; routineId: string; name: string; prompt: string }
   /** `replyTo`: what this Bot had asked the sender (the message is the answer). `task`: the sender is waiting for an answer. */
   | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; replyTo?: string; task?: boolean }
@@ -38,6 +41,14 @@ interface PendingState {
   outputs: any[];
   approvalId: string;
   depth: number;
+  /** Task row this turn tracks automatically (see auto-task.ts). */
+  autoTaskId?: string;
+  /** The model created its own task, so no automatic one is made (kept across approval pauses). */
+  modelTracksTasks?: boolean;
+  /** ask_user ran in this turn, so the task ends as needs_input when there is no final answer. */
+  askedUser?: boolean;
+  /** The turn came from a voice that Voice ID did not recognise: every action needs approval. */
+  speakerGate?: boolean;
 }
 
 const MAX_STEPS = 60;
@@ -167,7 +178,8 @@ export function withQuote(text: string, r?: ReplyRef): string {
 async function triggerItem(t: Trigger, currentBotId: string): Promise<any | null> {
   switch (t.type) {
     case 'user': {
-      const text = withQuote(t.text, t.replyTo);
+      const note = speakerNote(t.speaker);
+      const text = note ? `${note}\n${withQuote(t.text, t.replyTo)}` : withQuote(t.text, t.replyTo);
       if (!t.attachments?.length) return { role: 'user', content: text };
       const parts = await attachmentParts(currentBotId, t.attachments);
       return { role: 'user', content: [...(text ? [{ type: 'input_text', text }] : []), ...parts] };
@@ -204,6 +216,13 @@ async function runTurn(botId: string, trigger: Trigger) {
   const ctx: ToolCtx = { userId, botId, enqueueBotMessage, depth };
   let finalText = '';
   let failure = '';
+  // Work started by the user, or by another Bot that asked for it, is tracked as a task.
+  const tracksWork = bot.kind !== 'room' && (trigger.type === 'user' || (trigger.type === 'bot' && !!trigger.task));
+  const workRequest = trigger.type === 'user' ? trigger.text : trigger.type === 'bot' ? trigger.text : '';
+  let autoTaskId: string | undefined;
+  let modelTracksTasks = false;
+  let askedUser = false;
+  let speakerGate = trigger.type === 'user' && speakerGated(trigger.speaker);
   if (trigger.type === 'system' && trigger.roomId) await beginRoomTurn(botId, trigger.roomId);
   await publishLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null, startedAt: now() });
   const helper = await childHelper(botId);
@@ -220,6 +239,10 @@ async function runTurn(botId: string, trigger: Trigger) {
       if (!pendingRow) return;
       const st = JSON.parse(pendingRow.state) as PendingState;
       depth = st.depth;
+      autoTaskId = st.autoTaskId;
+      modelTracksTasks = !!st.modelTracksTasks;
+      askedUser = !!st.askedUser;
+      speakerGate = !!st.speakerGate;
       const paused = await processCalls(ctx, st);
       if (paused) return;
     } else {
@@ -326,7 +349,20 @@ async function runTurn(botId: string, trigger: Trigger) {
         outputs: [],
         approvalId: '',
         depth,
+        speakerGate,
       };
+      const names = st.calls.map((c) => c.name);
+      if (names.includes('ask_user')) askedUser = true;
+      if (names.includes('create_task')) {
+        modelTracksTasks = true;
+        if (autoTaskId) await dropAutoTask(userId, botId, autoTaskId);
+        autoTaskId = undefined;
+      } else if (tracksWork && !autoTaskId && !modelTracksTasks && isWorkBatch(names)) {
+        autoTaskId = await startAutoTask(userId, botId, workRequest).catch((e) => { console.warn('[tasks] auto task failed', e?.message ?? e); return undefined; });
+      }
+      st.autoTaskId = autoTaskId;
+      st.modelTracksTasks = modelTracksTasks;
+      st.askedUser = askedUser;
       const batch = st.calls.map((c) => ({ name: c.name, arguments: c.arguments }));
       const paused = await processCalls(ctx, st);
       if (paused) return;
@@ -341,6 +377,14 @@ async function runTurn(botId: string, trigger: Trigger) {
   } finally {
     aborts.delete(botId);
     const stillPending = await db.prepare('SELECT 1 FROM pending_turns WHERE bot_id=?').get(botId);
+    if (autoTaskId) {
+      const [state, note] = stillPending ? ['needs_input', 'Waiting for your approval'] as const
+        : ctrl.signal.aborted ? ['done', 'Stopped'] as const
+        : failure ? ['needs_input', failure] as const
+        : askedUser && !finalText ? ['needs_input', 'Asked you a question'] as const
+        : ['done', finalText] as const;
+      await settleAutoTask(userId, botId, autoTaskId, state, note).catch(() => {});
+    }
     if (!stillPending) await publishLive(botId, { isRunning: false, activity: null, awaiting: null, startedAt: null });
     await endRoomTurn(botId);
     // Report on the parent, then drop the one-shot helper. send_to_bot is `post`.
@@ -356,6 +400,9 @@ async function runTurn(botId: string, trigger: Trigger) {
     await emitBot(botId);
   }
 }
+
+/** Harmless tools an unrecognised voice may still trigger without approval. */
+const SPEAKER_GATE_FREE = new Set(['ask_user', 'load_tools', 'react', 'stay_silent', 'use_skill', 'COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_GET_TOOL_SCHEMAS']);
 
 /** Run function calls in order. Returns true if the turn paused for approval. */
 async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
@@ -411,6 +458,8 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     // Was this call just approved/denied?
     const ap = st.approvalId ? (await db.prepare('SELECT * FROM approvals WHERE id=?').get(st.approvalId) as any) : null;
     let decision = (await policyFor(userId, c.name, args)).decision;
+    // An unrecognised voice: ask before every action, even ones normally allowed.
+    if (st.speakerGate && decision === 'allow' && !SPEAKER_GATE_FREE.has(c.name)) decision = 'ask';
     if (ap && ap.call_id === c.call_id) {
       if (ap.status === 'pending') return true;
       decision = ap.status === 'denied' ? 'block' : 'allow';
@@ -421,7 +470,8 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
       const tk = pol.toolkit ? await toolkitInfo(pol.toolkit) : undefined;
       const cardBody = {
         type: 'card' as const, card: 'approval' as const, approvalId, title: `Allow ${(await getBotRow(botId)).name} to ${pol.title.split(': ')[1] ?? pol.title}?`,
-        detail: describeArgs(args), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending' as const,
+        detail: st.speakerGate ? `Voice not recognised: this request may not be from you.\n${describeArgs(args)}`.trim() : describeArgs(args),
+        ...(st.speakerGate ? { speakerGate: true } : {}), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending' as const,
       };
       const card = await appendRow(botId, 'card', cardBody);
       await mirrorCardToParent(botId, cardBody);
@@ -486,6 +536,7 @@ async function finishPending(ctx: ToolCtx, st: PendingState, _reason: string) {
   }
   await appendHistory(botId, st.outputs.map(({ __endTurn, ...o }: any) => o));
   await db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(botId);
+  if (st.autoTaskId) await settleAutoTask(ctx.userId, botId, st.autoTaskId, 'done', 'Skipped: a newer message came in before approval').catch(() => {});
 }
 
 // ---------- model call with streaming into a message row ----------
@@ -792,6 +843,9 @@ export async function resolveApproval(userId: string, approvalId: string, decisi
   const ap = await db.prepare('SELECT a.*, b.user_id FROM approvals a JOIN bots b ON b.id=a.bot_id WHERE a.id=?').get(approvalId) as any;
   if (!ap || ap.user_id !== userId) throw new Error('not found');
   if (ap.status !== 'pending') return;
+  // An approval asked because the voice wasn't recognised never becomes a standing rule.
+  const gateCard = await getRow(ap.bot_id, ap.row_seq);
+  if (decision === 'always' && (gateCard?.body as any)?.speakerGate) decision = 'allow';
   const status = decision === 'deny' ? 'denied' : decision === 'always' ? 'always' : 'allowed';
   await db.prepare('UPDATE approvals SET status=?, resolved_at=? WHERE id=?').run(status, now(), approvalId);
   if (decision === 'always') await db.prepare("INSERT INTO policies(user_id,tool,mode) VALUES (?,?,'always_allow') ON CONFLICT (user_id, tool) DO UPDATE SET mode=excluded.mode").run(userId, ap.tool);

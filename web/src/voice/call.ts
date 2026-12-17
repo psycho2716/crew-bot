@@ -7,7 +7,8 @@ import { create } from 'zustand';
 import type { Row } from '@shared/types';
 import { sortedRows, useStore } from '../store';
 import { voiceApi, type VoiceSession } from './api';
-import { MicCapture, PcmPlayer, base64ToPcm, createAudioContext, micErrorMessage, openMic, pcmToBase64 } from './audio';
+import { MicCapture, PcmPlayer, RATE, base64ToPcm, createAudioContext, micErrorMessage, openMic, pcmToBase64 } from './audio';
+import { SpeakerSampler } from './speaker-sampler';
 
 export interface Caption { id: string; role: 'user' | 'assistant'; text: string; final: boolean }
 
@@ -69,6 +70,8 @@ class VoiceCall {
   readonly ctx: AudioContext;
   readonly player: PcmPlayer;
   private mic: MicCapture | null = null;
+  /** Sends caller utterances for Voice ID (the server ignores them unless this is the primary Bot). */
+  private sampler: SpeakerSampler | null = null;
   private ws: WebSocket | null = null;
   private sess: VoiceSession | null = null;
   private ready = false;
@@ -114,7 +117,10 @@ class VoiceCall {
       this.sess = await voiceApi.session(this.botId);
       if (this.ended) { stream.getTracks().forEach((t) => t.stop()); void voiceApi.end(this.botId, this.sess.callId, [], 'Cancelled'); return; }
       // Each engine wants its own mic rate (xAI 24 kHz, Gemini 16 kHz).
-      this.mic = new MicCapture(this.ctx, stream, (pcm) => this.sendAudio(pcm), this.sess.inputSampleRate || undefined);
+      const sess = this.sess;
+      const micRate = sess.inputSampleRate || RATE;
+      this.sampler = new SpeakerSampler(micRate, (pcm, rate) => voiceApi.speaker(this.botId, sess.callId, rate, pcm), () => useVoice.getState().speaking || useVoice.getState().muted);
+      this.mic = new MicCapture(this.ctx, stream, (pcm) => { this.sampler?.push(pcm); this.sendAudio(pcm); }, sess.inputSampleRate || undefined);
       await this.mic.start();
       setV({ callId: this.sess.callId, engine: this.sess.engine, notice: this.sess.notice ?? null });
       if (this.sess.engine === 'browser') this.connectBrowser(this.sess);
@@ -709,6 +715,7 @@ class VoiceCall {
     this.unsubStore?.();
     if (this.browser) { this.stopListening(); try { window.speechSynthesis.cancel(); } catch { /* ignore */ } this.talking = false; }
     try { this.ws?.close(1000, 'call ended'); } catch { /* ignore */ }
+    this.sampler?.stop();
     this.mic?.stop();
     this.player.dispose();
     void this.ctx.close().catch(() => {});

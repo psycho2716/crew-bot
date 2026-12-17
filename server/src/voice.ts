@@ -16,6 +16,7 @@ import { appendRow, emitBot, getBotRow, getLive, listRoutines, listTasks, update
 import { enqueue } from './agent/loop.js';
 import { computerState } from './computer.js';
 import type { ActivityKind, EventBody, MessageBody, RowBody, VoiceCallRecord, VoiceOption } from './types.js';
+import { checkVoice, hasProfile, issueCheck, speakerGated, type SpeakerCheck } from './voiceprint.js';
 
 export const voiceApi = new Hono<AuthVars>();
 
@@ -231,6 +232,11 @@ interface ActiveCall {
   id: string; botId: string; userId: string; startedAt: number; startSeq: number; tasks: string[];
   /** Browser-voice calls: the voice agent runs as text turns on the user's AI provider, kept here. */
   chat?: { messages: ChatMessage[]; busy: boolean };
+  /** Voice ID of the caller, from the latest utterance long enough to judge (primary Bot only). */
+  speaker?: SpeakerCheck;
+  speakerPending?: Promise<unknown>;
+  /** When `speaker` was last decided from a clip long enough to score (ms). */
+  speakerAt?: number;
 }
 type ChatMessage = Record<string, any>;
 const calls = new Map<string, ActiveCall>();
@@ -431,6 +437,42 @@ voiceApi.post('/turn', async (c) => {
   }
 });
 
+/** Caller audio for Voice ID: one utterance of 16-bit mono PCM, sent by the browser after it ends. */
+voiceApi.post('/speaker', async (c) => {
+  const user = c.get('user');
+  const { botId, callId, sampleRate, pcm } = await c.req.json<{ botId: string; callId: string; sampleRate: number; pcm: string }>();
+  const bot = await ownBot(user.id, botId);
+  const call = calls.get(callId);
+  if (!bot || !call || call.botId !== bot.id || call.userId !== user.id) return c.json({ error: 'not found' }, 404);
+  if (!Number(bot.is_primary) || !(await hasProfile(user.id))) return c.json({ ok: true, skipped: true });
+  const rate = Number(sampleRate);
+  const audio = Buffer.from(String(pcm ?? ''), 'base64');
+  if (![16000, 24000, 48000].includes(rate) || audio.length < 2 || audio.length > 60 * rate * 2) return c.json({ error: 'bad audio' }, 400);
+  const run = checkVoice(user.id, { pcm: audio, sampleRate: rate }, 'call').then((r) => {
+    // A clip too short to judge keeps the earlier verdict; a clear match or mismatch replaces it.
+    if (r.status !== 'unknown') { call.speaker = r; call.speakerAt = Date.now(); } else if (!call.speaker) call.speaker = r;
+    return r;
+  });
+  call.speakerPending = run;
+  const r = await run;
+  return c.json({ status: r.status });
+});
+
+/** How long a "that's you" verdict on a call covers later, unscored commands. */
+const CALL_VERDICT_TTL_MS = 45_000;
+
+/** The caller's Voice ID, waiting briefly for a check still running. */
+async function callSpeaker(userId: string, call?: ActiveCall): Promise<SpeakerCheck> {
+  if (call?.speakerPending) await Promise.race([call.speakerPending, new Promise((r) => setTimeout(r, 8000))]).catch(() => {});
+  const s = call?.speaker;
+  if (!s) return { status: 'unknown', reason: 'no-sample', enrolled: await hasProfile(userId), source: 'call' };
+  // Short commands can't be scored alone: they ride on the last scored utterance only while it is recent.
+  if (s.status === 'verified' && Date.now() - (call?.speakerAt ?? 0) > CALL_VERDICT_TTL_MS) return { ...s, status: 'unknown', reason: 'too-short', score: undefined };
+  return s;
+}
+
+const NOT_RECOGNISED = "The caller's voice was not recognised as the account owner's, so chat history is not available on this call. Tell them politely; they can type in the app, or keep talking so their voice can be checked again.";
+
 voiceApi.post('/tool', async (c) => {
   const user = c.get('user');
   const { botId, callId, name, args } = await c.req.json<{ botId: string; callId?: string; name: string; args?: any }>();
@@ -444,20 +486,25 @@ voiceApi.post('/tool', async (c) => {
       const request = String(a.request ?? '').trim();
       if (!request) return c.json({ output: 'Error: request is empty. Ask the user what they want done.' });
       const from: MessageBody['from'] = { kind: 'voice', id: callId ?? 'call', name: 'Voice call' };
-      const row = await appendRow(bot.id, 'message', { type: 'message', role: 'user', text: request, from });
+      const speaker = Number(bot.is_primary) ? await callSpeaker(user.id, call) : undefined;
+      const shown = speaker?.enrolled ? { speaker: { status: speaker.status, source: speaker.source } } : {};
+      const row = await appendRow(bot.id, 'message', { type: 'message', role: 'user', text: request, from, ...shown });
       enqueue(bot.id, {
         type: 'user',
+        ...(speaker?.enrolled ? { speaker } : {}),
         text: `[Voice call: ${callName(await getUser(user.id))} asked for this on a live voice call with you. Do the work, then reply in plain, short text with the outcome. Your reply is read aloud on the call, so lead with the answer and skip markdown, links and IDs unless asked.]\n${request}`,
       });
       call?.tasks.push(clip(request, 200));
       return c.json({ output: 'Handed off. You are working on it now; the result will arrive as a [task_result] note. Tell the user briefly that you are on it (unless you already did), then wait.', taskSeq: row.seq });
     }
     case 'read_recent_chat': {
+      if (Number(bot.is_primary) && speakerGated(await callSpeaker(user.id, call))) return c.json({ output: NOT_RECOGNISED });
       const count = Math.min(30, Math.max(1, Number(a.count) || 10));
       const msgs = await recentMessages(bot.id, count);
       return c.json({ output: msgs.length ? msgs.map((m) => `[${ago(m.at)}] ${m.who}: ${clip(m.text, 800)}`).join('\n') : 'No messages yet.' });
     }
     case 'search_chat_history': {
+      if (Number(bot.is_primary) && speakerGated(await callSpeaker(user.id, call))) return c.json({ output: NOT_RECOGNISED });
       const q = String(a.query ?? '').trim();
       if (!q) return c.json({ output: 'Error: query is empty.' });
       const scope = ['this_chat', 'earlier', 'everything'].includes(a.scope) ? a.scope : 'this_chat';
@@ -569,22 +616,33 @@ voiceApi.post('/preview', async (c) => {
   });
 });
 
+/** Speech to text with xAI. Returns null when transcription failed. */
+export async function transcribeAudio(file: Blob, name: string, language?: string): Promise<string | null> {
+  const out = new FormData();
+  out.append('model', STT_MODEL);
+  const lang = String(language ?? '');
+  if (lang && lang !== 'auto' && /^[a-z]{2}$/.test(lang)) out.append('language', lang);
+  out.append('file', file, name); // must be last
+  const r = await fetch(`${XAI}/stt`, { method: 'POST', headers: xaiHeaders(), body: out, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+  if (!r?.ok) {
+    console.warn('[voice] stt failed', r?.status, (await r?.text().catch(() => ''))?.slice(0, 200));
+    return null;
+  }
+  const j = (await r.json()) as { text?: string };
+  return (j.text ?? '').trim();
+}
+
 voiceApi.post('/stt', async (c) => {
+  const userId = c.get('user').id;
   const form = await c.req.formData().catch(() => null);
   const file = form?.get('file');
   if (!file || typeof file === 'string') return c.json({ error: 'file required' }, 400);
   if (file.size > 25 * 1024 * 1024) return c.json({ error: 'recording too long' }, 413);
   if (file.size < 200) return c.json({ text: '' });
-  const out = new FormData();
-  out.append('model', STT_MODEL);
-  const lang = String(form?.get('language') ?? '');
-  if (lang && lang !== 'auto' && /^[a-z]{2}$/.test(lang)) out.append('language', lang);
-  out.append('file', file, file.name || 'dictation.webm'); // must be last
-  const r = await fetch(`${XAI}/stt`, { method: 'POST', headers: xaiHeaders(), body: out, signal: AbortSignal.timeout(60_000) }).catch(() => null);
-  if (!r?.ok) {
-    console.warn('[voice] stt failed', r?.status, (await r?.text().catch(() => ''))?.slice(0, 200));
-    return c.json({ error: 'Transcription failed' }, 502);
-  }
-  const j = (await r.json()) as { text?: string };
-  return c.json({ text: (j.text ?? '').trim() });
+  // Voice ID runs next to transcription, on the same recording, when the account has a voiceprint.
+  const check = (await hasProfile(userId)) ? checkVoice(userId, Buffer.from(await file.arrayBuffer()), 'dictation') : null;
+  const text = await transcribeAudio(file, file.name || 'dictation.webm', String(form?.get('language') ?? ''));
+  if (text === null) return c.json({ error: 'Transcription failed' }, 502);
+  const speaker = check ? await check : null;
+  return c.json({ text, ...(speaker ? { voiceCheck: issueCheck(userId, speaker), speaker: { status: speaker.status } } : {}) });
 });

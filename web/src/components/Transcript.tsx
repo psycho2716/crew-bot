@@ -145,6 +145,11 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
             <Icon name="reply" size={14} />
           </button>
         )}
+        {b.speaker && b.speaker.status !== 'unknown' && (
+          <span className={`bubble__voice is-${b.speaker.status}`} title={b.speaker.status === 'verified' ? 'Voice ID: this was your voice' : 'Voice ID: this voice was not recognised, so actions need your approval'}>
+            {b.speaker.status === 'verified' ? 'Your voice' : 'Voice not recognised'}
+          </span>
+        )}
         <span className="bubble__time">{clock(row.createdAt)}</span>
       </span>
     </div>

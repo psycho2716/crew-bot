@@ -1,0 +1,58 @@
+/**
+ * Automatic task tracking. A Bot's Tasks tab used to list only tasks the model created itself with
+ * create_task, which most models rarely call, so real work never showed up there. Now the loop
+ * records a task whenever a turn started by the user (or by another Bot asking for work) begins
+ * using tools, and settles it when the turn ends: done, or waiting on the user when it pauses for an
+ * approval or a question. A turn where the model tracks its own work with create_task is left alone.
+ */
+import { db, now } from '../db.js';
+import { hub } from '../lib/hub.js';
+import { newId } from '../lib/ids.js';
+
+/** Tools that don't count as work on their own: chatter, bookkeeping, looking things up in memory. */
+const NOT_WORK = new Set(['react', 'stay_silent', 'load_tools', 'ask_user', 'recall', 'remember', 'create_task', 'update_task', 'use_skill', 'list_bots', 'list_routines', 'list_subagents', 'list_event_triggers']);
+
+export const isWorkBatch = (names: string[]) => names.some((n) => !NOT_WORK.has(n));
+
+const TITLE_MAX = 90;
+
+/** A short task title from the request: no notes in [brackets], no quotes, first sentence or line. */
+export function taskTitle(request: string): string {
+  const text = request
+    .replace(/^\s*(\[[^\]]*\]\s*)+/g, '') // leading notes like "[Voice call: …]" or "[Replying to …]"
+    .split('\n').filter((l) => !l.trim().startsWith('>')).join('\n') // quoted reply lines
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return 'Task';
+  const first = text.match(/^(.{12,}?[.!?])(\s|$)/)?.[1] ?? text;
+  return first.length > TITLE_MAX ? `${first.slice(0, TITLE_MAX - 1).trimEnd()}…` : first;
+}
+
+/** Automatic task ids start with this, so a restart can tell them from tasks the model made itself. */
+const AUTO_TASK_PREFIX = 'atask';
+
+/** At startup: a turn cut off by a restart or deploy never settled its automatic task. Don't leave it "working". */
+export async function closeInterruptedAutoTasks(): Promise<number> {
+  const r = await db.prepare("UPDATE tasks SET state='needs_input', note='Interrupted by a server restart. Ask again if it still needs doing.', updated_at=? WHERE state='working' AND id LIKE ?").run(now(), `${AUTO_TASK_PREFIX}%`);
+  return Number((r as { changes?: number })?.changes ?? 0);
+}
+
+export async function startAutoTask(userId: string, botId: string, request: string): Promise<string> {
+  const id = newId(AUTO_TASK_PREFIX);
+  const t = now();
+  await db.prepare("INSERT INTO tasks(id,bot_id,title,state,created_at,updated_at) VALUES (?,?,?,'working',?,?)").run(id, botId, taskTitle(request), t, t);
+  hub.emit(userId, { type: 'tasks', botId });
+  return id;
+}
+
+export async function settleAutoTask(userId: string, botId: string, taskId: string, state: 'working' | 'needs_input' | 'done', note?: string) {
+  const clipped = note ? note.replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+  await db.prepare('UPDATE tasks SET state=?, note=COALESCE(?, note), updated_at=? WHERE id=? AND bot_id=?').run(state, clipped || null, now(), taskId, botId);
+  hub.emit(userId, { type: 'tasks', botId });
+}
+
+/** Drop an automatic task once the model started tracking the same work itself. */
+export async function dropAutoTask(userId: string, botId: string, taskId: string) {
+  await db.prepare('DELETE FROM tasks WHERE id=? AND bot_id=?').run(taskId, botId);
+  hub.emit(userId, { type: 'tasks', botId });
+}

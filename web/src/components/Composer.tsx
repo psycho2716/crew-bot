@@ -154,13 +154,17 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const [showPrivate, setShowPrivate] = useState(false);
   useEffect(() => { if (!found.length) setShowPrivate(false); }, [found.length]);
 
+  const voiceCheckRef = useRef<{ botId: string; id: string } | null>(null);
   const send = async () => {
     const t = text.trim();
     if ((!t && !ready.length) || sending) return;
     if (uploading) { setError('Wait for the files to finish uploading.'); return; }
     setSending(true); setError(null);
     try {
-      await api.send(bot.id, t, ready.map((f) => f.ref!.id), replyTo?.seq, showPrivate && found.length > 0);
+      // A dictated message carries the server's Voice ID check (used once, by the primary Bot).
+      const voiceCheck = voiceCheckRef.current?.botId === bot.id ? voiceCheckRef.current.id : undefined;
+      voiceCheckRef.current = null;
+      await api.send(bot.id, t, ready.map((f) => f.ref!.id), replyTo?.seq, showPrivate && found.length > 0, voiceCheck);
       setShowPrivate(false);
       clearReply();
       setText('');
@@ -179,8 +183,9 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const stop = () => api.interrupt(bot.id).catch((e) => setError(e.message));
   const fresh = () => api.fresh(bot.id).catch((e) => setError(e.message));
 
-  // Dictation: insert the transcript at the cursor.
-  const insertText = (t: string) => {
+  // Dictation: insert the transcript at the cursor, and keep its Voice ID check for the send.
+  const insertText = (t: string, voiceCheck?: string) => {
+    if (voiceCheck) voiceCheckRef.current = { botId: bot.id, id: voiceCheck };
     const el = ref.current;
     setText((cur) => {
       const start = el && document.activeElement === el ? el.selectionStart : cur.length;

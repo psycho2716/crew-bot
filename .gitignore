@@ -19,3 +19,6 @@ tests/out/
 # Logs and local debugging leftovers
 *.log
 cookies.txt
+
+# Speaker-verification model (downloaded by the Dockerfile; see server/src/voiceprint.ts)
+server/models/

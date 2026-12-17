@@ -1,4 +1,5 @@
 import { appendRow, getLive, getRow, updateRow } from './store.js';
+import type { SpeakerCheck } from './voiceprint.js';
 import { protectMessage } from './privacy.js';
 import { enqueue, isBotBusy, withQuote, type Trigger } from './agent/loop.js';
 import { createSubagent, helperOf } from './agent/subagents.js';
@@ -40,7 +41,7 @@ export async function replyRefFor(b: any, seq: unknown): Promise<ReplyRef | unde
 export async function deliverUserMessage(
   userId: string,
   b: any,
-  m: { text: string; attachments?: AttachmentRef[]; replySeq?: unknown; showPrivate?: boolean; channel: Channel },
+  m: { text: string; attachments?: AttachmentRef[]; replySeq?: unknown; showPrivate?: boolean; channel: Channel; speaker?: SpeakerCheck | null },
   hooks?: Partial<DeliverHooks>,
 ): Promise<{ row: Row; hidden: number }> {
   const typed = m.text.trim();
@@ -49,8 +50,11 @@ export async function deliverUserMessage(
   const { text, hidden } = m.showPrivate ? { text: typed, hidden: [] } : (await protectMessage(userId, b.kind === 'room' ? null : b.id, typed));
   const replyTo = await replyRefFor(b, m.replySeq);
   if (m.channel === 'web') lastWebMessageAt.set(userId, Date.now());
-  const row = await appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}) });
-  const trigger = { type: 'user' as const, text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) };
+  // Voice ID applies to the primary Bot only, and only once the account has a voiceprint.
+  const speaker = m.speaker && Number(b.is_primary) && m.speaker.enrolled ? m.speaker : undefined;
+  const shown = speaker ? { speaker: { status: speaker.status, source: speaker.source } } : {};
+  const row = await appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}), ...shown });
+  const trigger = { type: 'user' as const, text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(speaker ? { speaker } : {}) };
   const start = hooks?.enqueue ?? enqueue;
   const spawn = hooks?.createSubagent ?? createSubagent;
   const busy = (hooks?.isBotBusy ?? isBotBusy)(b.id) || getLive(b.id).isRunning;
@@ -68,7 +72,7 @@ export async function deliverUserMessage(
     try {
       const sub = await spawn(b.id, goal, label);
       // Same user trigger the parent would have run, aimed at the helper so its turn actually starts.
-      start(sub.id, { type: 'user', text: goal, ...(attachments.length ? { attachments } : {}) });
+      start(sub.id, { type: 'user', text: goal, ...(attachments.length ? { attachments } : {}), ...(speaker ? { speaker } : {}) });
       await appendRow(b.id, 'event', { type: 'event', event: 'subagent-started', text: `Parallel helper started: ${sub.name}`, ref: sub.id });
     } catch {
       start(b.id, trigger);

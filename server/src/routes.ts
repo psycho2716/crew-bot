@@ -20,6 +20,7 @@ import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
 import { deleteEventTrigger } from './triggers.js';
 import { voiceApi } from './voice.js';
 import { geminiApi, geminiReady } from './gemini.js';
+import { takeCheck, voiceprintApi } from './voiceprint.js';
 import { telegramApi } from './telegram.js';
 import { appPermissionFor, isAppPermission, setAppPermission } from './app-permissions.js';
 import type { Toolkit } from './types.js';
@@ -275,11 +276,13 @@ api.post('/bots/:id/messages/:seq/reactions', async (c) => {
 api.post('/bots/:id/messages', async (c) => {
   const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const { text: rawText, attachments: ids, replyTo: replySeq, showPrivate } = await c.req.json<{ text?: string; attachments?: string[]; replyTo?: number; showPrivate?: boolean }>();
+  const { text: rawText, attachments: ids, replyTo: replySeq, showPrivate, voiceCheck } = await c.req.json<{ text?: string; attachments?: string[]; replyTo?: number; showPrivate?: boolean; voiceCheck?: string }>();
   const typed = String(rawText ?? '').trim();
   const attachments = await claimAttachments(c.get('user').id, b.id, ids);
   if (!typed && !attachments.length) return c.json({ error: 'empty' }, 400);
-  const { row } = await deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web' });
+  // Only a check the server made and kept counts; the client sends just its one-time id.
+  const speaker = takeCheck(c.get('user').id, voiceCheck);
+  const { row } = await deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web', speaker });
   return c.json({ row });
 });
 
@@ -565,4 +568,5 @@ api.delete('/policies/:tool', async (c) => {
 
 api.route('/voice', voiceApi);
 api.route('/gemini', geminiApi);
+api.route('/voiceprint', voiceprintApi);
 api.route('/telegram', telegramApi);

@@ -15,7 +15,7 @@ function pickMime(): string | undefined {
   return undefined;
 }
 
-export function useDictation(onText: (text: string) => void, onError: (msg: string) => void, language?: string) {
+export function useDictation(onText: (text: string, voiceCheck?: string) => void, onError: (msg: string) => void, language?: string) {
   const [state, setState] = useState<DictationState>('idle');
   const rec = useRef<{ mr: MediaRecorder; stream: MediaStream; chunks: Blob[]; downAt: number; cancelled: boolean; timer: ReturnType<typeof setTimeout> } | null>(null);
   const starting = useRef(false);
@@ -51,8 +51,8 @@ export function useDictation(onText: (text: string) => void, onError: (msg: stri
         if (r.cancelled || !r.chunks.length || Date.now() - r.downAt < 250) { setState('idle'); return; }
         setState('transcribing');
         try {
-          const text = await voiceApi.transcribe(new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' }), cb.current.language);
-          if (text) cb.current.onText(text);
+          const { text, voiceCheck } = await voiceApi.transcribe(new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' }), cb.current.language);
+          if (text) cb.current.onText(text, voiceCheck);
         } catch (e) {
           cb.current.onError((e as Error).message || 'Transcription failed');
         } finally {

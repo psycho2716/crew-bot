@@ -478,3 +478,11 @@
 .emoji-add__chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 6px; border-radius: 8px; background: var(--color-bg-tertiary); font-size: 16px; }
 .emoji-add__chip button { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; color: var(--color-text-tertiary); }
 .emoji-add__chip button:hover { background: var(--color-bg-secondary-hover); color: var(--color-ink); }
+
+/* Voice ID result on a spoken message: always visible, unlike the time. */
+.bubble__voice {
+  flex-shrink: 0; align-self: flex-end; margin-bottom: 9px; padding: 0 6px; border-radius: 999px;
+  font-size: 11px; line-height: 16px; white-space: nowrap; user-select: none;
+}
+.bubble__voice.is-verified { color: var(--color-success-text); background: var(--color-success-bg); }
+.bubble__voice.is-unverified { color: var(--color-danger-text); background: color-mix(in srgb, var(--color-danger-text) 12%, transparent); }

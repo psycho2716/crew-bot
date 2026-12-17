@@ -11,6 +11,8 @@ import { answerQuestionCard, deliverUserMessage, lastWebMessageAt } from './mess
 import { MAX_FILE_BYTES, saveSentAttachment } from './attachments.js';
 import type { AttachmentRef, CardBody, MessageBody, Row, ServerEvent } from './types.js';
 import { isFreeTextOption } from './questions.js';
+import { transcribeAudio } from './voice.js';
+import { checkVoice, hasProfile, type SpeakerCheck } from './voiceprint.js';
 
 /**
  * Telegram bridge: the user talks to their primary Bot (chief of staff) through their own Telegram bot.
@@ -201,7 +203,7 @@ async function handleUpdate(userId: string, u: any) {
 async function handleMessage(link: Link, msg: any) {
   const chat = msg.chat;
   if (chat?.type !== 'private') return;
-  const text: string = msg.text ?? msg.caption ?? '';
+  let text: string = msg.text ?? msg.caption ?? '';
 
   // Linking: "/start <code>" with the current, unexpired code links this chat (replacing any earlier one).
   const start = /^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/.exec(text.trim());
@@ -222,11 +224,23 @@ async function handleMessage(link: Link, msg: any) {
 
   const files: AttachmentRef[] = [];
   const failed: string[] = [];
+  let speaker: SpeakerCheck | null = null;
+  const voiceNoteId = msg.voice?.file_id as string | undefined;
   for (const f of filesOf(msg)) {
     if (f.size && f.size > MAX_DOWNLOAD) { failed.push(`${f.name} is over ${Math.round(MAX_DOWNLOAD / 1024 / 1024)} MB`); continue; }
     try {
       const data = await downloadFile(link.token, f.fileId);
       files.push(await saveSentAttachment(link.userId, bot.id, { name: f.name, mime: f.mime, data }));
+      // A voice note becomes text for the Bot, and is checked against the owner's voiceprint.
+      if (f.fileId === voiceNoteId) {
+        const [said, check] = await Promise.all([
+          transcribeAudio(new Blob([new Uint8Array(data)], { type: f.mime }), f.name),
+          (await hasProfile(link.userId)) ? checkVoice(link.userId, data, 'telegram') : Promise.resolve(null),
+        ]);
+        speaker = check;
+        if (said) text = [text, `[Voice note, transcribed:] ${said}`].filter(Boolean).join('\n');
+        else failed.push('couldn’t transcribe the voice note');
+      }
     } catch (e) {
       failed.push((e as Error).message === 'too big' ? `${f.name} is too big` : `couldn’t get ${f.name}`);
     }
@@ -237,7 +251,7 @@ async function handleMessage(link: Link, msg: any) {
   const replySeq = msg.reply_to_message ? (await seqForTgMessage(link.userId, bot, msg.reply_to_message.message_id)) : undefined;
   lastTelegramAt.set(link.userId, Date.now());
   await startTyping(link.userId, bot.id);
-  const { hidden } = await deliverUserMessage(link.userId, bot, { text, attachments: files, replySeq, channel: 'telegram' });
+  const { hidden } = await deliverUserMessage(link.userId, bot, { text, attachments: files, replySeq, channel: 'telegram', speaker });
   if (hidden) {
     // The private details are in the vault now; take the original off Telegram too (works within 48 hours).
     const gone = await tg(link.token, 'deleteMessage', { chat_id: link.chatId, message_id: msg.message_id }).then(() => true, () => false);
@@ -435,7 +449,7 @@ async function handleCard(userId: string, row: Row, c: CardBody) {
   if (c.card === 'approval') {
     out = {
       text: `**${c.title}**${c.detail ? `\n${c.detail}` : ''}`,
-      keyboard: [[{ text: 'Allow', data: `ap:${c.approvalId}:a` }, { text: 'Always allow', data: `ap:${c.approvalId}:A` }], [{ text: 'Deny', data: `ap:${c.approvalId}:d` }]],
+      keyboard: [[{ text: 'Allow', data: `ap:${c.approvalId}:a` }, ...(c.speakerGate ? [] : [{ text: 'Always allow', data: `ap:${c.approvalId}:A` }])], [{ text: 'Deny', data: `ap:${c.approvalId}:d` }]],
       ref,
     };
   } else if (c.card === 'draft') {

@@ -44,7 +44,7 @@ export const api = {
   markRead: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/read`),
   rows: (id: string) => req<{ generation: number; rows: Row[] }>('GET', `/bots/${id}/rows`),
   react: (id: string, seq: number, emoji: string) => req<{ row: Row }>('POST', `/bots/${id}/messages/${seq}/reactions`, { emoji }),
-  send: (id: string, text: string, attachments?: string[], replyTo?: number, showPrivate?: boolean) => req<{ row: Row }>('POST', `/bots/${id}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(showPrivate ? { showPrivate } : {}) }),
+  send: (id: string, text: string, attachments?: string[], replyTo?: number, showPrivate?: boolean, voiceCheck?: string) => req<{ row: Row }>('POST', `/bots/${id}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(showPrivate ? { showPrivate } : {}), ...(voiceCheck ? { voiceCheck } : {}) }),
   /** Upload one file for the next message; resolves with its reference. */
   uploadAttachment: async (botId: string, file: File, signal?: AbortSignal): Promise<AttachmentRef> => {
     const form = new FormData();

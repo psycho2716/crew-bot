@@ -22,4 +22,6 @@ docs
 .claude
 server/test
 server/eval
+# The Voice ID model is downloaded and hash-checked inside the build instead.
+server/models
 web/screenshots
