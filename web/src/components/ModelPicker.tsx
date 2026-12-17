@@ -61,6 +61,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
   const exact = typed && (cat?.models ?? []).includes(typed);
   const free = cat?.free ?? {};
   const tag = (m: string | null | undefined) => (m && free[m] ? <FreeTag why={free[m]} /> : null);
+  const chipTitle = isAuto ? 'Model: Auto (chosen for each request)' : current ? `Model: ${current}${bot.model ? '' : ' (default)'}` : 'Choose a model';
 
   return (
     <span className="model-picker" ref={ref}>
@@ -70,12 +71,14 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
         onClick={() => setOpen(!open)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={isAuto ? 'Model: Auto (chosen for each request)' : current ? `Model: ${current}${bot.model ? '' : ' (default)'}` : 'Choose a model'}
+        title={chipTitle}
+        aria-label={chipTitle}
       >
         {isAuto && <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden><path d="M6 1l1.2 3.3L10.5 5.5 7.2 6.7 6 10 4.8 6.7 1.5 5.5l3.3-1.2z" fill="currentColor" /></svg>}
-        {isAuto ? 'Auto' : current ? short(current) : 'Model'}
+        {!isAuto && <svg className="model-chip__glyph" width="14" height="14" viewBox="0 0 16 16" aria-hidden><rect x="4" y="4" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M6.5 1.5v2M9.5 1.5v2M6.5 12.5v2M9.5 12.5v2M1.5 6.5h2M1.5 9.5h2M12.5 6.5h2M12.5 9.5h2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>}
+        <span className="model-chip__label">{isAuto ? 'Auto' : current ? short(current) : 'Model'}</span>
         {isAuto ? (auto?.chosen.freeOnly && <span className="free-tag">(free)</span>) : tag(current)}
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && (
         <div className="model-pop" role="dialog" aria-label={`Model for ${bot.name}`}>

@@ -266,6 +266,8 @@
 .model-picker { display: inline-flex; }
 .composer { position: relative; }
 .model-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 180px; height: 26px; padding: 0 8px 0 10px; border-radius: var(--radius-full); font-size: 12px; line-height: 16px; color: var(--color-text-secondary); background: var(--color-bg-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-chip__glyph { display: none; }
+.model-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .model-chip:hover { color: var(--color-text-primary); background: var(--color-bg-hover); }
 .model-chip.is-custom { color: var(--color-text-primary); }
 .model-chip svg { flex: none; opacity: 0.6; }

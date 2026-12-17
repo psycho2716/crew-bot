@@ -45,6 +45,13 @@
   .composer { border-radius: 22px; }
   /* 16px stops iOS from zooming into the field on focus. */
   .composer__input { font-size: 16px; }
+  /* The model chip shares the input row: on phones it is an icon only (name in the tooltip and the picker). */
+  .model-chip { width: 32px; height: 32px; padding: 0; justify-content: center; gap: 0; }
+  .model-chip__label, .model-chip__caret, .model-chip .free-tag { display: none; }
+  .model-chip__glyph { display: block; opacity: 0.8; }
+  .model-chip.is-auto svg:first-child { opacity: 1; }
+  .model-pop { position: fixed; left: 8px; right: 8px; width: auto; bottom: calc(72px + env(safe-area-inset-bottom)); max-height: 60vh; }
+  .model-pop__list { max-height: none; flex: 1 1 auto; min-height: 0; }
   .bubble { max-width: calc(100vw - 64px); }
   .bubble__time { display: none; }
   .bubble__reply { width: 30px; height: 30px; }
