@@ -27,6 +27,7 @@ COPY --from=build /app/server/migrations server/migrations
 COPY --from=build /app/web/dist web/dist
 # The Playwright installer the server copies into Bot computers (server/src/playwright.ts).
 COPY docker/desktop/playwright.sh docker/desktop/playwright.sh
+COPY docker/desktop/doctools.sh docker/desktop/teammates-doc.py docker/desktop/
 USER node
 EXPOSE 8080
 CMD ["node", "server/dist/index.js"]

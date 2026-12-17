@@ -5,6 +5,7 @@ import { orgo } from '../orgo.js';
 import { BOX_ROOT, chromeScript, devtoolsPort, screenFor } from '../computer.js';
 import { PLAYWRIGHT_TOOL_SPECS } from './playwright-tools.js';
 import { runPlaywright } from '../playwright.js';
+import { NEEDS_DOCTOOLS, ensureDocTools } from '../doctools.js';
 import { appendRow, getBotRow, listRoutines, toRoutine, describeCron } from '../store.js';
 import { getAttachment, readAttachment, safeName } from '../attachments.js';
 import { appPermissionFor, savedToolkitSlugs, toolkitKey } from '../app-permissions.js';
@@ -342,7 +343,15 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => {
       // Saved keys reach the command as $NAME variables and are masked in what comes back.
       const secrets = await secretValues(ctx.userId, ctx.botId);
-      const r = await onScreen(ctx, (c, s) => orgo.bash(c, s, secretEnvPrefix(secrets) + String(a.command), Math.min(Math.max(a.timeout_seconds ?? 120, 1), 290)), false);
+      const command = String(a.command);
+      const r = await onScreen(ctx, async (c, s) => {
+        // Document tools install on first use on computers that predate them.
+        if (NEEDS_DOCTOOLS.test(command)) {
+          const tools = await ensureDocTools(c);
+          if (!tools.ok) return { exit_code: 1, output: tools.message };
+        }
+        return orgo.bash(c, s, secretEnvPrefix(secrets) + command, Math.min(Math.max(a.timeout_seconds ?? 120, 1), 290));
+      }, false);
       const out = maskSecrets(maskSecrets(r.output ?? '', secrets), await loginValues(ctx.userId, ctx.botId)).slice(-20000);
       return { output: JSON.stringify({ exit_code: r.exit_code, output: out }), summary: `exit ${r.exit_code}` };
     },

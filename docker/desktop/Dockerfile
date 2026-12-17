@@ -37,6 +37,12 @@ RUN set -eux; arch="$(dpkg --print-architecture)"; \
 COPY playwright.sh /usr/local/bin/teammates-playwright-install
 RUN sed -i 's/$//' /usr/local/bin/teammates-playwright-install && chmod +x /usr/local/bin/teammates-playwright-install     && /usr/local/bin/teammates-playwright-install 0.0.86
 
+# Document tools: LibreOffice (headless render/convert), poppler, Tesseract OCR, office-compatible fonts,
+# python-docx/openpyxl/python-pptx/PyMuPDF and the teammates-doc helper. Version in step with DOCTOOLS_VERSION
+# in server/src/doctools.ts.
+COPY doctools.sh teammates-doc.py /tmp/doctools/
+RUN sed -i 's/\r$//' /tmp/doctools/doctools.sh && bash /tmp/doctools/doctools.sh 1 /tmp/doctools/teammates-doc.py && rm -rf /tmp/doctools
+
 COPY screen.sh /usr/local/bin/teammates-screen
 COPY start.sh /usr/local/bin/teammates-start
 RUN sed -i 's/\r$//' /usr/local/bin/teammates-screen /usr/local/bin/teammates-start && chmod +x /usr/local/bin/teammates-screen /usr/local/bin/teammates-start && mkdir -p /root/teammates/profiles /root/teammates/files

@@ -46,6 +46,22 @@ test("a Bot's own (imported) copy of the vault skill is replaced by the built-in
   assert.ok(!(await skillsForPrompt(fern.id, 'share this doc with Ann')).matched.includes('shared-obsidian-vault'));
 });
 
+test('the built-in documents skill and the document rules reach every Bot', async () => {
+  const { DOCUMENTS_SKILL, DOCUMENT_RULES } = await import('../src/agent/builtin-skills.js');
+  const { systemPrompt } = await import('../src/agent/prompt.js');
+  const { SKILL_PROMPT_CHARS } = await import('../src/agent/skills.js');
+  // A Bot with no saved skills sees both built-ins in full.
+  const plain = await skillsForPrompt(chief.id, 'hello');
+  assert.ok(plain.text.includes(OBSIDIAN_SKILL.body.slice(0, 80)));
+  assert.ok(plain.text.includes(DOCUMENTS_SKILL.body.slice(0, 80)));
+  const total = [OBSIDIAN_SKILL, DOCUMENTS_SKILL].reduce((n, s) => n + s.name.length + s.body.length + s.description.length + 20, 0);
+  assert.ok(total <= SKILL_PROMPT_CHARS, `built-in skills fit the skill budget (${total})`);
+  assert.ok((await skillsForPrompt(chief.id, 'edit this word document and keep the formatting')).matched.includes('documents'));
+  const prompt = await systemPrompt('usr_t', fern.id);
+  assert.ok(prompt.includes(DOCUMENT_RULES));
+  assert.ok(!prompt.includes('My edit request'));
+});
+
 test('only the primary Bot gets app_control, and it always has routine and team tools', async () => {
   const names = async (botId: string) => (await toolsForTurn({ botId, request: 'hello' })).map((t) => t.name);
   const chiefTools = await names(chief.id);

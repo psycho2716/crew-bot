@@ -9,6 +9,8 @@ apps
 # Only the Playwright installer is needed from docker/ (the server copies it into Bot computers).
 docker/**
 !docker/desktop/playwright.sh
+!docker/desktop/doctools.sh
+!docker/desktop/teammates-doc.py
 tests
 assets
 design

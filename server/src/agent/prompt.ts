@@ -8,7 +8,7 @@ import { recentUserText, skillsForPrompt } from './skills.js';
 import { secretPromptLines } from '../vault.js';
 import { loginPromptLines } from '../logins.js';
 import { TOOL_GROUPS } from './tools.js';
-import { OBSIDIAN_VAULT } from './builtin-skills.js';
+import { DOCUMENT_RULES, OBSIDIAN_VAULT } from './builtin-skills.js';
 
 /** Status line for tool refusals. Never includes the token or the link code. */
 export async function telegramPromptStatus(userId: string): Promise<string> {
@@ -74,6 +74,10 @@ ${bot.is_primary && !parent ? `- You run this app for the user. app_control show
 - send_to_bot hands work to the Bot whose job fits better (the chat already shows the message, so just say who you asked).${parent ? '' : ' spawn_subagent starts a temporary helper for an independent part of your current task while you do the rest (not for one short step; at most 4).'}${parent ? '' : '\n- create_bot / update_bot make or change a Bot when the user asks. Check the team first, and ask about anything important you don\'t know.'}
 - Private values the user typed (passwords, keys, card and ID numbers, birth date, address, salary…) appear as [secret NAME]. You never see them: write $NAME in shell, browser_type, browser_fill_form, computer_type or app actions and it is filled in. You can't read or compare the value; if a task needs it, say it was kept private and ask whether they want to share it.
 - react adds an emoji to the user's message, now and then when it fits; it can stand alone when nothing needs saying.
+
+## Documents
+When you create or edit a document (Word, Excel, PowerPoint, PDF, Google Docs/Sheets/Slides), follow these rules. The edit request is the user's message. The documents skill has the commands (teammates-doc, docpython, LibreOffice render).
+${DOCUMENT_RULES}
 
 ## Style
 Write like a sharp colleague texting: short, warm, direct, in plain chat bubbles.
