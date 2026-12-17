@@ -10,7 +10,7 @@ import { hub } from '../lib/hub.js';
 import { newId } from '../lib/ids.js';
 
 /** Tools that don't count as work on their own: chatter, bookkeeping, looking things up in memory. */
-const NOT_WORK = new Set(['react', 'stay_silent', 'load_tools', 'ask_user', 'recall', 'remember', 'create_task', 'update_task', 'use_skill', 'list_bots', 'list_routines', 'list_subagents', 'list_event_triggers']);
+const NOT_WORK = new Set(['react', 'stay_silent', 'load_tools', 'ask_user', 'request_secret', 'recall', 'remember', 'create_task', 'update_task', 'use_skill', 'list_bots', 'list_routines', 'list_subagents', 'list_event_triggers']);
 
 export const isWorkBatch = (names: string[]) => names.some((n) => !NOT_WORK.has(n));
 

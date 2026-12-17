@@ -2,7 +2,8 @@ import { appendRow, getLive, getRow, updateRow } from './store.js';
 import type { SpeakerCheck } from './voiceprint.js';
 import { protectMessage } from './privacy.js';
 import { enqueue, isBotBusy, withQuote, type Trigger } from './agent/loop.js';
-import { createSubagent, helperOf } from './agent/subagents.js';
+import { createSubagent, helperOf, resourceBotId } from './agent/subagents.js';
+import { saveSecret } from './vault.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
 import type { AttachmentRef, MessageBody, ReplyRef, Row } from './types.js';
 
@@ -94,6 +95,53 @@ export function isFollowUpChatter(text: string): boolean {
   if (/^((ok(ay)?|yes|sure|then|so|please|pls|now)[\s,]+)*(go ahead|continue|carry on|keep going|proceed|do it|complete it|finish it|finish up|go on|try again|retry)( (please|now|then))?$/.test(t)) return true;
   return /^(is it|are (you|they)|is (that|this|everything)|did (it|you|they)|have (you|they)|has it)\b.{0,40}\b(done|finished|complete|ready|working|uploaded|sent|fixed)$/.test(t)
     || /^(any (update|news|progress)|status( update)?|how'?s it going|how is it going|where are we|progress)$/.test(t);
+}
+
+/**
+ * Save the keys the user typed into a pending key card. The values go only to the encrypted vault:
+ * the card keeps masked hints, and the Bot is told the $NAMEs, never the values. Names come from the
+ * card (the Bot's request), not from the client. Returns an error message, or null when saved.
+ */
+export async function saveSecretCard(
+  userId: string, b: { id: string }, seq: number, input: { values?: unknown; shared?: unknown },
+  hooks?: { enqueue?: (botId: string, trigger: Trigger) => void },
+): Promise<string | null> {
+  const row = await getRow(b.id, seq);
+  if (!row || row.body.type !== 'card' || row.body.card !== 'secret') return 'Not a key card';
+  if (row.body.status !== 'pending') return 'This card was already used';
+  const card = row.body;
+  const raw = (input.values && typeof input.values === 'object' ? input.values : {}) as Record<string, unknown>;
+  const values = card.fields.map((f) => ({ f, value: typeof raw[f.name] === 'string' ? (raw[f.name] as string).trim() : '' }));
+  const missing = values.filter(({ f, value }) => !f.optional && !value).map(({ f }) => f.label);
+  if (missing.length) return `Fill in: ${missing.join(', ')}`;
+  const filled = values.filter(({ value }) => value);
+  if (!filled.length) return 'Nothing to save';
+  for (const { value } of filled) if (value.length > 16_000) return 'That value is too long';
+  const shared = typeof input.shared === 'boolean' ? input.shared : card.shared;
+  // Mark the card used before saving, so a second submit racing this one is refused.
+  await updateRow(b.id, row.seq, { ...card, shared, status: 'saved', saved: [] });
+  // A helper's keys belong to the Bot it works for (the one this card is on).
+  const owner = shared ? null : await resourceBotId(b.id);
+  const saved: { name: string; hint: string }[] = [];
+  try {
+    for (const { f, value } of filled) {
+      const s = await saveSecret(userId, { botId: owner, name: f.name, value, service: card.service, note: card.reason.slice(0, 300) });
+      saved.push({ name: s.name, hint: s.hint });
+    }
+  } catch (e) {
+    await updateRow(b.id, row.seq, { ...card, status: saved.length ? 'saved' : 'pending', ...(saved.length ? { saved } : {}) });
+    throw e;
+  }
+  await updateRow(b.id, row.seq, { ...card, shared, status: 'saved', saved });
+  const names = saved.map((s) => `$${s.name}`).join(', ');
+  const skipped = values.filter(({ value }) => !value).map(({ f }) => `$${f.name}`);
+  const note = `[The user saved ${names} for ${card.service}${shared ? ' (shared with all their Bots)' : ''}${skipped.length ? `; left ${skipped.join(', ')} empty` : ''}. `
+    + 'You never see the values. They are set as environment variables in every shell command, so use $NAME there, '
+    + `for example write a config file with printf '%s' "$NAME" > file. Never echo, print or send a value anywhere except the service it is for. Continue the task.]`;
+  const child = card.forBotId;
+  const send = hooks?.enqueue ?? enqueue;
+  send(child && child !== b.id && (await helperOf(b.id, child)) ? child : b.id, { type: 'user', text: note });
+  return null;
 }
 
 /** Answer a pending question card. Returns false if `seq` isn't a question card. */

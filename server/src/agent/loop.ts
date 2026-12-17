@@ -14,7 +14,7 @@ import { maybeCompact, noteUsage } from './memory.js';
 import { AUTO_MODEL, escalate, escalateAfterFailure, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput } from '../providers/auto.js';
 import { recordUsage } from '../usage.js';
 import { activityFor, policyFor, resetLoadedTools, runComposioTool, similarToolNames, toolMap, toolsForTurn, type ToolCtx, type ToolResult } from './tools.js';
-import { announcesAction, extractTextToolCalls, isFailure, isFeedback, parseArgs, visibleText } from './recovery.js';
+import { announcesAction, extractTextToolCalls, isFailure, isFeedback, isSilenceNote, mayBeSilenceNote, parseArgs, visibleText } from './recovery.js';
 import { listSkills, matchingSkills, recentUserText } from './skills.js';
 import { childHelper, helperKindLabel, helperTitle, mirrorCardToParent, resourceBotId, setHelperStatus, settleHelper } from './subagents.js';
 import { beginRoomTurn, botsSpeakingIn, endRoomTurn, mirrorAssistant, relayRoomLive } from './rooms.js';
@@ -79,6 +79,10 @@ async function publishLive(botId: string, patch: Partial<LiveState>) {
 
 /** Stream assistant text into the transcript, or into the group when this is a room turn. */
 async function writeAssistantChunk(botId: string, msgSeq: number | null, text: string, streaming: boolean, extra?: Pick<MessageBody, 'citations'>): Promise<number | null> {
+  // "[Stay silent; no reply sent.]" written as text: show nothing. Hold a reply that may still become one.
+  if (!streaming && isSilenceNote(text)) text = '';
+  if (streaming && msgSeq === null && mayBeSilenceNote(text)) return null;
+  if (!streaming && msgSeq === null && !text.trim()) return null;
   if ((await mirrorAssistant(botId, text, streaming, extra))) return null;
   // Some models end a reply with dozens of blank lines.
   if (!streaming) text = text.replace(/\s+$/, '');
@@ -116,7 +120,8 @@ export async function deliverBotToBot(
   const to = await getBotRow(toBotId);
   if (!from || !to || from.user_id !== to.user_id || from.id === to.id || to.kind === 'room') return;
   const body = String(text ?? '');
-  if (!body.trim()) return;
+  // "[Stay silent; no reply sent.]" is not a message: drop it instead of posting it to the other Bot.
+  if (!body.trim() || isSilenceNote(body)) return;
   const { text: safe, hidden } = await protectMessage(from.user_id, to.id, body);
   await appendRow(to.id, 'message', {
         type: 'message', role: 'user', text: safe,
@@ -215,6 +220,7 @@ async function runTurn(botId: string, trigger: Trigger) {
 
   const ctx: ToolCtx = { userId, botId, enqueueBotMessage, depth };
   let finalText = '';
+  let stayedSilent = false;
   let failure = '';
   // Work started by the user, or by another Bot that asked for it, is tracked as a task.
   const tracksWork = bot.kind !== 'room' && (trigger.type === 'user' || (trigger.type === 'bot' && !!trigger.task));
@@ -329,6 +335,8 @@ async function runTurn(botId: string, trigger: Trigger) {
         }
       }
       await appendHistory(botId, result.output);
+      // Tools that return pictures need to know whether this model can see them.
+      ctx.vision = provider.vision;
       const calls = result.output.filter((o: any) => o.type === 'function_call');
       if (!calls.length) {
         // The model stopped. Accept a real answer; give one more chance to an empty reply or one that
@@ -336,6 +344,7 @@ async function runTurn(botId: string, trigger: Trigger) {
         const said = result.output.filter((o: any) => o.type === 'message').map((o: any) => outputText(o)).join('\n').trim();
         if (selfCheck && check.afterStop(said, step)) continue;
         finalText = visibleText(said);
+        if (isSilenceNote(finalText)) { finalText = ''; stayedSilent = true; }
         break;
       }
       for (const c of calls) usedTools.add(String(c.name));
@@ -352,7 +361,8 @@ async function runTurn(botId: string, trigger: Trigger) {
         speakerGate,
       };
       const names = st.calls.map((c) => c.name);
-      if (names.includes('ask_user')) askedUser = true;
+      if (names.includes('ask_user') || names.includes('request_secret')) askedUser = true;
+      if (names.includes('stay_silent')) stayedSilent = true;
       if (names.includes('create_task')) {
         modelTracksTasks = true;
         if (autoTaskId) await dropAutoTask(userId, botId, autoTaskId);
@@ -389,7 +399,8 @@ async function runTurn(botId: string, trigger: Trigger) {
     await endRoomTurn(botId);
     // Report on the parent, then drop the one-shot helper. send_to_bot is `post`.
     // A task from another Bot that ended without messaging them back: send the answer (or the failure) back.
-    if (trigger.type === 'bot' && trigger.task && !stillPending && isWaiting(trigger.fromBotId, botId)) {
+    // A Bot that chose to send nothing (stay_silent) sends no filler back either.
+    if (trigger.type === 'bot' && trigger.task && !stillPending && !(stayedSilent && !failure && !finalText) && isWaiting(trigger.fromBotId, botId)) {
       const report = failure || finalText || "I finished without anything to report. Ask me if you need more.";
       await deliverBotToBot(botId, trigger.fromBotId, report, depth);
     }
@@ -402,7 +413,7 @@ async function runTurn(botId: string, trigger: Trigger) {
 }
 
 /** Harmless tools an unrecognised voice may still trigger without approval. */
-const SPEAKER_GATE_FREE = new Set(['ask_user', 'load_tools', 'react', 'stay_silent', 'use_skill', 'COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_GET_TOOL_SCHEMAS']);
+const SPEAKER_GATE_FREE = new Set(['ask_user', 'request_secret', 'load_tools', 'react', 'stay_silent', 'use_skill', 'COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_GET_TOOL_SCHEMAS']);
 
 /** Run function calls in order. Returns true if the turn paused for approval. */
 async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
@@ -624,7 +635,7 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
           const extra = citations.length ? { citations } : undefined;
           const onMember = msgSeq;
           await flush(false, extra);
-          if (onMember !== null && text.trim()) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
+          if (onMember !== null && text.trim() && !isSilenceNote(text)) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
           msgSeq = null;
           text = '';
         }
@@ -698,8 +709,8 @@ async function callChatModel(botId: string, provider: ResolvedProvider, items: a
     const onMember = msgSeq;
     await flush(false);
     if (onMember !== null) {
-      if (text.trim()) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
-      else await updateRow(botId, onMember, { type: 'message', role: 'assistant', text: '', streaming: false });
+      if (text.trim() && !isSilenceNote(text)) await db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
+      else if (!text.trim()) await updateRow(botId, onMember, { type: 'message', role: 'assistant', text: '', streaming: false });
     }
     msgSeq = null;
   }
@@ -741,7 +752,7 @@ export class TurnCheck {
   afterStop(said: string, step: number): boolean {
     if (this.nudges >= MAX_NUDGES) return false;
     // A reaction or a silent ending can be the whole reply.
-    if (!said && this.lastNames.some((n) => n === 'react' || n === 'stay_silent' || n === 'ask_user' || n === 'send_to_bot')) return false;
+    if (!said && this.lastNames.some((n) => n === 'react' || n === 'stay_silent' || n === 'ask_user' || n === 'request_secret' || n === 'send_to_bot')) return false;
     if (!said) {
       this.emptyReplies++;
       this.nudges++;

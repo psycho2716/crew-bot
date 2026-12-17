@@ -21,24 +21,28 @@ export type Tier = 'fast' | 'standard' | 'powerful';
 
 // ---------- the provider's models ----------
 
-const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string> }>();
+const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string>; vision: string[] }>();
 
 /** Model ids the provider lists, and which of them it marks as free (cached 10 minutes). */
-export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string> }> {
+export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string>; vision: string[] }> {
   const key = `${userId}\n${p.baseURL}`;
   const hit = listCache.get(key);
   if (hit && !refresh && Date.now() - hit.at < 10 * 60_000) return hit;
   const ids: string[] = [];
   const free: Record<string, string> = {};
+  const vision: string[] = [];
   for await (const m of (await p.client.models.list({ timeout: 15_000 } as any)) as any) {
     if (!m?.id) continue;
     const id = String(m.id);
     ids.push(id);
+    // Listings that say what a model takes (OpenRouter: architecture.input_modalities).
+    const inputs = m.architecture?.input_modalities ?? m.input_modalities ?? m.modalities?.input;
+    if ((Array.isArray(inputs) && inputs.includes('image')) || m.capabilities?.vision === true) vision.push(id);
     const why = freeReason(p.baseURL, id, m);
     if (why) free[id] = why;
     if (ids.length >= 2000) break;
   }
-  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free };
+  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free, vision: [...new Set(vision)] };
   listCache.set(key, out);
   return out;
 }

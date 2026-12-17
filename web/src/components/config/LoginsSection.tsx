@@ -41,7 +41,7 @@ export function LoginsSection() {
   }, []);
   useEffect(load, [load]);
 
-  const botName = (id: string | null) => (id ? bots.find((b) => b.id === id)?.name ?? 'a removed Bot' : 'All Bots');
+  const botName = (id: string | null) => (id ? `Preferred by ${bots.find((b) => b.id === id)?.name ?? 'a removed Bot'}` : 'All Bots');
 
   return (
     <>
@@ -151,10 +151,10 @@ function LoginForm({ login, bots, onCancel, onSaved }: { login: SiteLogin | null
           </Field>
         </div>
         <div className="login-form__grid">
-          <Field label="Which Bots can use it" htmlFor="lg-bot">
+          <Field label="Preferred by" htmlFor="lg-bot" hint="Every Bot can use every saved login. This only picks which login a Bot uses first when a site has more than one.">
             <select id="lg-bot" className="text-input" value={d.botId} onChange={(e) => set({ botId: e.target.value })}>
               <option value="">All my Bots</option>
-              {bots.map((b) => <option key={b.id} value={b.id}>Only {b.name}</option>)}
+              {bots.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           </Field>
           <Field label="Name (optional)" htmlFor="lg-label" hint="Tells logins apart when you save more than one for a site.">

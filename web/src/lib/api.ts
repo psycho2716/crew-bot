@@ -69,6 +69,8 @@ export const api = {
   approve: (approvalId: string, decision: 'allow' | 'always' | 'deny') => req<{ ok: true }>('POST', `/approvals/${approvalId}`, { decision }),
   answer: (id: string, seq: number, answer: string) => req<{ ok: true }>('POST', `/bots/${id}/cards/${seq}/answer`, { answer }),
   dismiss: (id: string, seq: number) => req<{ ok: true }>('POST', `/bots/${id}/cards/${seq}/dismiss`),
+  /** Keys typed into a key card: sent once, straight to the encrypted vault. */
+  saveSecretCard: (id: string, seq: number, values: Record<string, string>, shared: boolean) => req<{ ok: true }>('POST', `/bots/${id}/cards/${seq}/secret`, { values, shared }),
 
   routines: (id: string) => req<{ routines: Routine[] }>('GET', `/bots/${id}/routines`),
   setRoutine: (rid: string, enabled: boolean) => req<{ routine: Routine }>('PATCH', `/routines/${rid}`, { enabled }),

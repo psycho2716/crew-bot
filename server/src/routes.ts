@@ -9,7 +9,7 @@ import { hub } from './lib/hub.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, userFromRequest, createWsTicket, type AuthVars } from './lib/auth.js';
 import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
 import { isEmoji, toggleUserReaction } from './reactions.js';
-import { deliverUserMessage, answerQuestionCard } from './messages.js';
+import { deliverUserMessage, answerQuestionCard, saveSecretCard } from './messages.js';
 import { helperOf } from './agent/subagents.js';
 import { enqueue, interrupt, resolveApproval } from './agent/loop.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
@@ -316,16 +316,29 @@ api.post('/bots/:id/cards/:seq/answer', async (c) => {
   return c.json({ ok: true });
 });
 
+// Keys typed into a key card. The body holds secret values: never log it or echo it back.
+api.post('/bots/:id/cards/:seq/secret', async (c) => {
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const input = await c.req.json<{ values?: Record<string, string>; shared?: boolean }>().catch(() => ({}));
+  let error: string | null;
+  try { error = await saveSecretCard(c.get('user').id, b, Number(c.req.param('seq')), input); } catch (e) { error = (e as Error).message || 'Could not save the key'; }
+  if (error) return c.json({ error }, 400);
+  return c.json({ ok: true });
+});
+
 api.post('/bots/:id/cards/:seq/dismiss', async (c) => {
   const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   const row = await getRow(b.id, Number(c.req.param('seq')));
   if (!row || row.body.type !== 'card') return c.json({ error: 'not a card' }, 400);
+  if (row.body.card === 'secret' && row.body.status !== 'pending') return c.json({ error: 'This card was already used' }, 400);
   const body: any = { ...row.body, status: row.body.card === 'connect' ? 'skipped' : 'dismissed' };
   await updateRow(b.id, row.seq, body);
   const child = 'forBotId' in row.body ? row.body.forBotId : undefined;
   const target = child && child !== b.id && (await helperOf(b.id, child)) ? child : b.id;
   if (row.body.card === 'connect') enqueue(target, { type: 'system', text: `The user skipped connecting ${row.body.toolkitName}. Continue without it.` });
+  else if (row.body.card === 'secret') enqueue(target, { type: 'user', text: `[The user skipped entering the keys for ${row.body.service}. Don't ask for them in the chat; continue without them or say what can't be done.]` });
   else if (row.body.card === 'question' && target !== b.id) enqueue(target, { type: 'user', text: `[The user skipped the question "${row.body.question}". Continue without an answer.]` });
   return c.json({ ok: true });
 });

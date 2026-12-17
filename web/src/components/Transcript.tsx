@@ -8,6 +8,7 @@ import { clock, dividerLabel } from '../lib/time';
 import { useStore } from '../store';
 import { ActivityLine } from './ActivityLine';
 import { CardRow } from './cards/Cards';
+import { SecretCard } from './cards/SecretCard';
 import { Icon } from './Icon';
 import { FileViewer } from './FileViewer';
 import { Markdown } from './Markdown';
@@ -323,6 +324,7 @@ function SystemRow({ row, onOpenThread }: { row: Row; onOpenThread?: (peer: { id
   if (b.type === 'event' && b.event === 'bot-message' && sentOnly(b.text)) return <MessagedLines text={b.text} refId={b.ref} onOpen={onOpenThread} />;
   if (b.type === 'event') return <div className="system-event">{b.text}</div>;
   if (b.type === 'notice') return <div className={`notice is-${b.tone ?? 'info'}`}>{b.text}</div>;
+  if (b.type === 'card' && b.card === 'secret') return <SecretCard row={row} body={b} />;
   if (b.type === 'card') return <CardRow row={row} />;
   return null;
 }

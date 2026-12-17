@@ -61,10 +61,7 @@ const toInfo = (r: any): SiteLogin => ({
 
 export async function listLogins(userId: string, botId?: string): Promise<SiteLogin[]> {
   if (!botId) return (await db.prepare('SELECT * FROM site_logins WHERE user_id=? ORDER BY site, label').all(userId) as any[]).map(toInfo);
-  if ((await resourceBotIds(botId)).length === 1) {
-    return (await db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY site, label').all(userId, botId) as any[]).map(toInfo);
-  }
-  return (await loginRows(userId, botId)).map(toInfo);
+  return (await loginRows(userId, botId)).map(toInfo).sort((a, b) => a.site.localeCompare(b.site) || a.label.localeCompare(b.label));
 }
 
 /** Base32 (RFC 4648) secret from an authenticator setup key or an otpauth:// URL. */
@@ -163,14 +160,16 @@ export async function deleteLogin(userId: string, id: string): Promise<boolean> 
   return (await db.prepare('DELETE FROM site_logins WHERE id=? AND user_id=?').run(id, userId)).changes > 0;
 }
 
-/** Logins this Bot may use, most specific first (its own before shared). */
+/**
+ * Logins this Bot may use: every login of the user. A login saved "for" a Bot is only preferred by it
+ * when a site has more than one. Most preferred first: its own, its parent's (for a helper), shared,
+ * then another Bot's.
+ */
 async function loginRows(userId: string, botId: string): Promise<any[]> {
   const ids = await resourceBotIds(botId);
-  if (ids.length === 1) {
-    return await db.prepare('SELECT * FROM site_logins WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY bot_id IS NULL, site, label').all(userId, botId) as any[];
-  }
-  return await db.prepare(`SELECT * FROM site_logins WHERE user_id=? AND (bot_id IS NULL OR bot_id=? OR bot_id=?)
-    ORDER BY CASE WHEN bot_id IS NULL THEN 0 WHEN bot_id=? THEN 2 ELSE 1 END, site, label`).all(userId, ids[0], ids[1], ids[0]) as any[];
+  const rank = (r: any) => (r.bot_id === ids[0] ? 0 : ids.length === 2 && r.bot_id === ids[1] ? 1 : r.bot_id == null ? 2 : 3);
+  const rows = await db.prepare('SELECT * FROM site_logins WHERE user_id=? ORDER BY site, label').all(userId) as any[];
+  return rows.sort((a, b) => rank(a) - rank(b));
 }
 
 /**

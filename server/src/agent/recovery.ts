@@ -24,6 +24,25 @@ export function visibleText(text: string): string {
   return t.replace(/^\s+/, '');
 }
 
+/**
+ * A reply that is only a stage note about sending nothing ("[Stay silent; no reply sent.]", "(no reply)",
+ * "*stays quiet*", "NO_REPLY") instead of a stay_silent call. It must never reach the chat or another Bot.
+ */
+export function isSilenceNote(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 120) return false;
+  if (/^(no[_ ]?reply|no[_ ]?response|silent|\(?silence\)?)\.?$/i.test(t)) return true;
+  const inner = t.match(/^[\[(*_]{1,2}([^\])*_]{1,110})[\])*_]{1,2}\.?$/)?.[1];
+  if (!inner) return false;
+  return /\b(stay(s|ing)?|remain(s|ing)?|keep(s|ing)?)\s+(silent|quiet)\b|\bsilen(t|ce)\b|\bno (reply|response|message|update)s?\b|\bnothing (to (send|report|add|say)|sent)\b|\b(not|no) (replying|responding|sending)\b/i.test(inner);
+}
+
+/** Streaming text that may still turn into a silence note: hold it back until the reply is complete. */
+export function mayBeSilenceNote(text: string): boolean {
+  const t = text.trim();
+  return t.length < 120 && /^([\[(*_]|no[_ ]?r|silen)/i.test(t);
+}
+
 // ---------- JSON repair ----------
 
 /** Parse tool arguments, repairing common near-JSON. undefined when it can't be read. */

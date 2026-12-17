@@ -23,9 +23,11 @@ import { listSkills } from './skills.js';
 import { APP_CONTROL, appControlPolicy, appControlSpec, isPrimaryBot, runAppControl } from './app-control.js';
 import { COLORS, MAX_BOTS, SHAPES, botCount, createBot } from '../bots.js';
 import { normalizeQuestionFields } from '../questions.js';
-import type { ActivityKind } from '../types.js';
+import type { ActivityKind, SecretField } from '../types.js';
 import { Cron } from 'croner';
-import { maskSecrets, secretEnvPrefix, secretValues } from '../vault.js';
+import { isSilenceNote } from './recovery.js';
+import { readImageForBot } from './vision-helper.js';
+import { listSecrets, maskSecrets, reservedSecretName, secretEnvPrefix, secretName, secretValues } from '../vault.js';
 import { loginForHost, loginValues, markLoginUsed, totpCode } from '../logins.js';
 
 export interface ToolCtx {
@@ -33,6 +35,8 @@ export interface ToolCtx {
   botId: string;
   enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void | Promise<void>;
   depth: number;
+  /** The current model takes image input. false: pictures returned by a tool are dropped before it sees them. */
+  vision?: boolean;
 }
 
 export interface ToolResult {
@@ -128,6 +132,7 @@ export async function sendToBot(a: { bot_name?: string; message?: string }, ctx:
   if (!reportingHome && ctx.depth >= MAX_BOT_HOPS) return { output: 'Too many hops between bots; answer the user directly instead.' };
   const message = String(a.message ?? '');
   if (!message.trim()) return { output: 'Message is empty.' };
+  if (isSilenceNote(message)) return { output: 'Not sent: that is a note about staying silent, not a message. If there is nothing to send, call stay_silent.', endTurn: false };
   await ctx.enqueueBotMessage(ctx.botId, target.id, message, reportingHome ? ctx.depth : ctx.depth + 1);
   return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
 }
@@ -360,7 +365,11 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'view_image',
     description: 'Look at a picture on your computer yourself: a PNG/JPG/GIF/WEBP file, or one page of a PDF (give page). Use it for charts, photos, diagrams, screenshots and scanned pages in documents, where the text alone is not enough. To find the pictures in a PDF first, run `teammates-doc images FILE.pdf OUTDIR` in the shell.',
-    parameters: obj({ path: { type: 'string', description: 'Absolute path on your computer' }, page: { type: 'integer', description: 'PDF page number, from 1 (PDFs only)' } }, ['path']),
+    parameters: obj({
+      path: { type: 'string', description: 'Absolute path on your computer' },
+      page: { type: 'integer', description: 'PDF page number, from 1 (PDFs only)' },
+      question: { type: 'string', description: 'What you need to know from it, e.g. your grading criteria. Used when a vision model reads it for you.' },
+    }, ['path']),
     activity: 'on_its_computer',
     label: 'Looking at a picture',
     impl: async (a, ctx) => {
@@ -370,9 +379,23 @@ export const TOOLS: ToolDef[] = [
       const r = await onScreen(ctx, (c) => viewImageOnComputer(c, filePath, page), false);
       if (!r.ok) return { output: JSON.stringify({ ok: false, error: r.error }), summary: 'Could not open the picture' };
       const what = r.pages ? `Page ${page} of ${r.pages} of ${filePath}` : filePath;
+      if (ctx.vision === false) {
+        // This Bot's model can't see images: a model that can reads it and describes it in full.
+        const read = await readImageForBot(ctx.userId, ctx.botId, r.dataUrl, typeof a.question === 'string' ? a.question : undefined);
+        if (read.ok) {
+          return {
+            output: `${what}, read for you by ${read.model} (${read.via}) because your model can't see images. Its full description:\n\n${read.text}\n\nJudge from this description; it lists every shape, arrow and label it could see.`,
+            summary: `Read by ${read.model}`,
+          };
+        }
+        return {
+          output: `${what} opened, but your model can't see images and ${read.error} Don't describe or score what you didn't see: use the OCR text (teammates-doc text, or index.json from teammates-doc images), and say plainly which items you couldn't check visually.`,
+          summary: 'No model could see the picture',
+        };
+      }
       return {
         output: [
-          { type: 'input_text', text: `${what}, shown at ${r.width}x${r.height}px.` },
+          { type: 'input_text', text: `${what}, shown at ${r.width}x${r.height}px. (If no picture reaches you, call view_image again with the same path: a model that can see will read it for you.)` },
           { type: 'input_image', image_url: r.dataUrl, detail: 'high' },
         ],
         summary: r.pages ? `Looked at page ${page}` : 'Looked at a picture',
@@ -465,7 +488,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'stay_silent',
-    description: 'End this turn without sending the user anything. Use during check-ins, routines or bot-to-bot exchanges when there is nothing worth telling the user.',
+    description: 'End this turn without sending the user anything. Use during check-ins, routines or bot-to-bot exchanges when there is nothing worth telling the user. This is the only way to stay silent: never write a note such as "[Stay silent; no reply sent.]" or "(no reply)" as your reply.',
     parameters: obj({ reason: { type: 'string' } }),
     activity: 'working',
     label: 'Finishing up',
@@ -780,6 +803,57 @@ export const TOOLS: ToolDef[] = [
                 ...(dest.forBotId ? { forBotId: dest.forBotId } : {}),
               });
       return { output: 'Question shown to the user. Stop here and wait for their answer.', endTurn: true };
+    },
+  },
+  {
+    name: 'request_secret',
+    description: 'Ask the user for API keys, tokens or passwords on a secure card (for example to set up an MCP server, a CLI or an API you are configuring). '
+      + 'The user types them into the card; they go straight to the encrypted key vault and you never see them. Never ask for a key in the chat or in ask_user fields. '
+      + 'Ends your turn. When saved, each key is set as $NAME in every shell command: configure the tool with it (an env var, or a config file written with printf \'%s\' "$NAME" > file), and never print it. '
+      + 'Check the keys you already have first (listed in your instructions).',
+    parameters: obj({
+      service: { type: 'string', description: 'What the keys are for, e.g. "Brave Search API".' },
+      reason: { type: 'string', description: 'One sentence on what you will do with them.' },
+      fields: {
+        type: 'array',
+        description: 'The keys to ask for, 1 to 4.',
+        items: obj({
+          name: { type: 'string', description: 'Environment-variable name you will use, e.g. BRAVE_API_KEY.' },
+          label: { type: 'string', description: 'What the user sees, e.g. "API key".' },
+          placeholder: { type: 'string', description: 'Optional: the format, e.g. "sk-..." (never a real value).' },
+          optional: { type: 'boolean' },
+        }, ['name', 'label']),
+      },
+      help_url: { type: 'string', description: 'Optional https link to the page where the user gets the key.' },
+      shared: { type: 'boolean', description: 'Offer it to all the user\'s Bots (default: only you).' },
+    }, ['service', 'reason', 'fields']),
+    activity: 'waiting_for_you',
+    label: 'Waiting on you',
+    impl: async (a, ctx) => {
+      const service = String(a.service ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const reason = String(a.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!service || !reason) return { output: 'request_secret needs a service and a reason.' };
+      const raw = (Array.isArray(a.fields) ? a.fields : []).slice(0, 4);
+      if (!raw.length) return { output: 'request_secret needs at least one field.' };
+      const existing = new Map((await listSecrets(ctx.userId, ctx.botId)).map((s) => [s.name, s.hint]));
+      const fields: SecretField[] = [];
+      for (const f of raw) {
+        const name = secretName(String(f?.name ?? ''));
+        const bad = reservedSecretName(name);
+        if (bad) return { output: `Can't use that name: ${bad}.` };
+        if (fields.some((x) => x.name === name)) continue;
+        const label = String(f?.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || name;
+        const placeholder = String(f?.placeholder ?? '').trim().slice(0, 60);
+        fields.push({ name, label, ...(placeholder ? { placeholder } : {}), ...(f?.optional ? { optional: true } : {}), ...(existing.has(name) ? { replaces: existing.get(name) } : {}) });
+      }
+      const helpUrl = /^https:\/\/[^\s]+$/i.test(String(a.help_url ?? '')) ? String(a.help_url).slice(0, 300) : undefined;
+      const dest = await relayTarget(ctx.botId);
+      await appendRow(dest.botId, 'card', {
+        type: 'card', card: 'secret', service, reason, fields, shared: a.shared === true, status: 'pending',
+        ...(helpUrl ? { helpUrl } : {}),
+        ...(dest.forBotId ? { forBotId: dest.forBotId } : {}),
+      });
+      return { output: `Asked the user for ${fields.map((f) => '$' + f.name).join(', ')} on a secure card. Stop here; you will be told when they are saved.`, endTurn: true };
     },
   },
   {

@@ -132,7 +132,7 @@ export async function relayTarget(botId: string): Promise<{ botId: string; forBo
 }
 
 function pendingCard(body: any) {
-  return body?.type === 'card' && body.status === 'pending' && (body.card === 'question' || body.card === 'connect' || body.card === 'approval');
+  return body?.type === 'card' && body.status === 'pending' && (body.card === 'question' || body.card === 'connect' || body.card === 'approval' || body.card === 'secret');
 }
 
 export async function helperWaiting(bot: { id: string; parent_bot_id: string }) {

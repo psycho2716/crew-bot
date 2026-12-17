@@ -20,25 +20,40 @@ export function secretName(raw: string): string {
   return n || 'SECRET';
 }
 
+/** Names the shell or the system relies on. A key under one of these would break or hijack the Bot's commands. */
+const RESERVED_NAMES = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'TERM', 'LANG', 'LANGUAGE', 'DISPLAY', 'HOSTNAME', 'IFS', 'PS1', 'PS2', 'PS4',
+  'ENV', 'BASH_ENV', 'CDPATH', 'TMPDIR', 'TZ', 'XAUTHORITY', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'PYTHONPATH', 'PYTHONSTARTUP',
+  'NODE_OPTIONS', 'NODE_PATH', 'PERL5LIB', 'RUBYLIB', 'PROMPT_COMMAND', 'SHELLOPTS', 'BASHOPTS', 'GLOBIGNORE',
+]);
+
+/** Why a key can't use this name, or null when it can. */
+export function reservedSecretName(name: string): string | null {
+  const n = secretName(name);
+  if (RESERVED_NAMES.has(n) || n.startsWith('LC_') || n.startsWith('BASH_FUNC_')) return `${n} is used by the system; pick another name, such as MY_${n}`;
+  return null;
+}
+
 const hintOf = (v: string) => (v.length <= 6 ? '••••' : `••••${v.slice(-4)}`);
 
+/**
+ * Every key of the user, for one Bot. All of the user's Bots can use all of the user's keys: a key
+ * saved "for" a Bot only wins a name clash. Ordered from least to most preferred, so the last row
+ * for a name wins: another Bot's, then shared, then the parent's (for a helper), then the Bot's own.
+ */
 async function secretRows(userId: string, botId: string): Promise<any[]> {
   const ids = await resourceBotIds(botId);
-  if (ids.length === 1) {
-    return await db.prepare('SELECT * FROM secrets WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY bot_id IS NULL DESC, name').all(userId, botId) as any[];
-  }
-  return await db.prepare(`SELECT * FROM secrets WHERE user_id=? AND (bot_id IS NULL OR bot_id=? OR bot_id=?)
-    ORDER BY CASE WHEN bot_id IS NULL THEN 0 WHEN bot_id=? THEN 2 ELSE 1 END, name`).all(userId, ids[0], ids[1], ids[0]) as any[];
+  const rank = (r: any) => (r.bot_id === ids[0] ? 3 : ids.length === 2 && r.bot_id === ids[1] ? 2 : r.bot_id == null ? 1 : 0);
+  const rows = await db.prepare('SELECT * FROM secrets WHERE user_id=? ORDER BY name').all(userId) as any[];
+  return rows.sort((a, b) => rank(a) - rank(b));
 }
+
+export { hintOf as secretHint };
 
 const toSecretInfo = (r: any): SecretInfo => ({ id: r.id, botId: r.bot_id, name: r.name, service: r.service, note: r.note, hint: hintOf(decryptKey(r.value_enc)), updatedAt: r.updated_at });
 
 export async function listSecrets(userId: string, botId?: string): Promise<SecretInfo[]> {
   if (!botId) return (await db.prepare('SELECT * FROM secrets WHERE user_id=? ORDER BY name').all(userId) as any[]).map(toSecretInfo);
-  const ids = await resourceBotIds(botId);
-  if (ids.length === 1) {
-    return (await db.prepare('SELECT * FROM secrets WHERE user_id=? AND (bot_id=? OR bot_id IS NULL) ORDER BY name').all(userId, botId) as any[]).map(toSecretInfo);
-  }
   const byName = new Map<string, SecretInfo>();
   for (const r of (await secretRows(userId, botId))) byName.set(r.name, toSecretInfo(r));
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -46,6 +61,8 @@ export async function listSecrets(userId: string, botId?: string): Promise<Secre
 
 export async function saveSecret(userId: string, s: { botId: string | null; name: string; value: string; service?: string; note?: string }): Promise<SecretInfo> {
   const name = secretName(s.name);
+  const reserved = reservedSecretName(name);
+  if (reserved) throw new Error(reserved);
   const value = String(s.value ?? '');
   if (!value) throw new Error('The value is empty');
   if (value.length > 16_000) throw new Error('That value is too long');
@@ -64,7 +81,7 @@ export async function deleteSecret(userId: string, id: string): Promise<boolean>
   return (await db.prepare('DELETE FROM secrets WHERE id=? AND user_id=?').run(id, userId)).changes > 0;
 }
 
-/** name → value for a Bot: its own secrets plus shared ones (its own win on a name clash). */
+/** name → value for a Bot: every key of the user (its own win on a name clash, then shared ones). */
 export async function secretValues(userId: string, botId: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const r of (await secretRows(userId, botId))) { const v = decryptKey(r.value_enc); if (v) out.set(r.name, v); }

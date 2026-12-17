@@ -433,7 +433,7 @@ async function handleCard(userId: string, row: Row, c: CardBody) {
     const sent = await db.prepare('SELECT tg_message_id FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND seq=? AND has_keyboard=1').all(userId, row.botId, row.generation, row.seq) as any[];
     if (!sent.length) return;
     await db.prepare('UPDATE telegram_sent SET has_keyboard=0 WHERE user_id=? AND bot_id=? AND generation=? AND seq=?').run(userId, row.botId, row.generation, row.seq);
-    const note = c.card === 'approval' ? ({ allowed: '✅ Allowed', always: '✅ Always allowed', denied: '🚫 Denied', expired: '⌛ Expired' } as Record<string, string>)[c.status] : c.card === 'question' ? (c.answer ? `✅ ${c.answer}` : 'Dismissed') : null;
+    const note = c.card === 'approval' ? ({ allowed: '✅ Allowed', always: '✅ Always allowed', denied: '🚫 Denied', expired: '⌛ Expired' } as Record<string, string>)[c.status] : c.card === 'question' ? (c.answer ? `✅ ${c.answer}` : 'Dismissed') : c.card === 'secret' ? (c.status === 'saved' ? '🔑 Saved' : 'Skipped') : null;
     void inOrder(userId, async () => {
       const l = await getLink(userId);
       if (!l?.chatId) return;
@@ -470,6 +470,9 @@ async function handleCard(userId: string, row: Row, c: CardBody) {
       keyboard: choices.length ? choices.map(({ o, i }) => [{ text: o.slice(0, 60), data: `q:${row.generation}:${row.seq}:${i}` }]) : undefined,
       ref,
     };
+  } else if (c.card === 'secret') {
+    // Keys are never collected over Telegram: the chat history there is not ours to protect.
+    out = { text: `🔑 I need ${c.fields.map((f) => f.label).join(', ')} for **${c.service}**: ${c.reason}\nOpen the Crewbot app to enter it on the secure card. Please don't paste keys here.`, ref };
   } else if (c.card === 'connect') {
     out = { text: `🔌 I need access to **${c.toolkitName}**: ${c.reason}\nOpen the web app to connect it.`, ref };
   }

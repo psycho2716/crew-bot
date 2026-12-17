@@ -187,6 +187,26 @@ export type CardBody =
     }
   | {
       type: 'card';
+      /** A Bot asks for keys (API key, token, password). The user types them into this card; the values
+       *  go straight to the encrypted vault and never appear in the chat or the model's context. */
+      card: 'secret';
+      /** What the keys are for: "Brave Search API". */
+      service: string;
+      reason: string;
+      /** Where to get the key, if the Bot knows. */
+      helpUrl?: string;
+      /** Environment-variable names the Bot will use ($NAME), with a label for each input. */
+      fields: SecretField[];
+      /** Offered to all of the user's Bots rather than only this one (the user can change it on the card). */
+      shared: boolean;
+      status: 'pending' | 'saved' | 'dismissed';
+      /** After saving: the masked hint of each saved key (••••abcd), never the value. */
+      saved?: { name: string; hint: string }[];
+      /** Set when a helper asked: the card lives on the parent, the follow-up goes back to this bot. */
+      forBotId?: string;
+    }
+  | {
+      type: 'card';
       card: 'draft';
       channel: 'email' | 'slack' | 'message';
       to: string;
@@ -195,6 +215,16 @@ export type CardBody =
       approvalId: string;
       status: 'pending' | 'sent' | 'discarded';
     };
+
+export interface SecretField {
+  /** GITHUB_TOKEN style; the Bot uses it as $NAME. */
+  name: string;
+  label: string;
+  placeholder?: string;
+  optional?: boolean;
+  /** A key with this name is already saved and will be replaced (its masked hint). */
+  replaces?: string;
+}
 
 export interface EventBody {
   type: 'event';
