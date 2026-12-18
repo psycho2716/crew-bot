@@ -60,7 +60,9 @@ The "Sign in with Google" button shows Google's "G" mark, which is a trademark o
 
 ## Original artwork
 
-The bot avatar characters (`web/src/avatar/`, except `halloweenCostumes.ts`; see below), the favicon and `assets/icon.svg` were made for this project. They are drawn from basic geometry and covered by the project's MIT license.
+The bot avatar characters (`web/src/avatar/`, except `halloweenCostumes.ts`; see below) were made for this project. They are drawn from basic geometry and covered by the project's MIT license.
+
+The Crewbot logo (`assets/logo.jpg`, and the favicon and app icons made from it) is the project owner's official logo.
 
 
 ## OpenMausBot (Halloween theme)

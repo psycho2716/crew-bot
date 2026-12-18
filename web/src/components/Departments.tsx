@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { configApi } from '../lib/configApi';
 import { useStore } from '../store';
 import { Icon } from './Icon';
+import { DepartmentMark } from '../avatar/DepartmentMark';
 import { Menu, type MenuItem } from './Menu';
 import { Modal } from './modals/Modal';
 
@@ -135,6 +136,7 @@ export function DepartmentSection({ name, items, folded, onToggle, attention, re
       <div className="dept__head">
         <button type="button" className="dept__toggle" onClick={onToggle} aria-expanded={!folded}>
           <Icon name={folded ? 'chev_right' : 'chev_down'} size={12} opacity={0.6} />
+          <DepartmentMark size={14} />
           <span className="dept__name">{name}</span>
           <span className="dept__count">{items.length}</span>
           {folded && attention && <span className="dept__dot" aria-label="Activity inside" />}

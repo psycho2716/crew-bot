@@ -1,15 +1,23 @@
 import type { AvatarShape } from '@shared/types';
 
 /**
- * Original avatar character set, built from basic geometry at load time (circles, rounded polygons,
- * superellipses and a few parametric curves). Coordinates live in a 100×100 box centred on (50, 50);
- * bodies span roughly 10–90 so the picker ring has room.
+ * Bot character set: a robot head per shape, each with an antenna and two upright oval eyes.
+ * Built from basic geometry at load time. Coordinates live in a 100×100 box; everything stays
+ * within 8–92 so the picker ring has room.
  */
 export interface ShapeDef {
-  /** Body silhouette (also used for the selection ring). */
+  /** Head silhouette (also used for the selection ring). */
   d: string;
   /** Eye placement: centre line `y`, half-distance `dx` between the eyes, scale `s`. */
   eyes: { y: number; dx: number; s: number };
+  /** Antenna: a stalk from (x1, y1) to (x2, y2) with a ball (or a small square) on the end. */
+  antenna: { x1: number; y1: number; x2: number; y2: number; tip?: 'ball' | 'square' };
+  /** Extra pieces in the body colour: ears, a headband, ear cups. */
+  parts?: string;
+  /** What the selection ring follows, when not the head and all its parts. */
+  outline?: string;
+  /** A dark visor behind the eyes; the eyes then take the body colour. */
+  visor?: string;
 }
 
 type Pt = [number, number];
@@ -44,11 +52,6 @@ function smooth(pts: Pt[]): string {
   return `${d}Z`;
 }
 
-/** Sample a closed parametric curve t ∈ [0, 2π) and smooth it. */
-function curve(fn: (t: number) => Pt, steps = 48): string {
-  return smooth(Array.from({ length: steps }, (_, i) => fn((i / steps) * Math.PI * 2)));
-}
-
 /** Circle subpath. Every circle winds the same way, so overlapping circles fill as one union. */
 const circle = (cx: number, cy: number, r: number) => `M${f(cx - r)} ${f(cy)}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
 
@@ -69,65 +72,54 @@ function starPts(points: number, outer: number, inner: number, cx: number, cy: n
 }
 
 const E = (y = 48, dx = 10, s = 1) => ({ y, dx, s });
+const EAR_CUPS = rect(8, 50, 12, 24, 5) + rect(80, 50, 12, 24, 5);
+const A = (x1: number, y1: number, x2: number, y2: number, tip: 'ball' | 'square' = 'ball') => ({ x1, y1, x2, y2, tip });
 
-const BASE: Record<string, ShapeDef> = {
-  blob: { d: circle(50, 50, 40), eyes: E(46) },
-  pebble: {
-    d: curve((t) => {
-      const r = 40 * (1 + 0.05 * Math.cos(2 * t) + 0.035 * Math.sin(3 * t));
-      return [50 + 1.08 * r * Math.cos(t), 52 + 0.88 * r * Math.sin(t)];
-    }),
-    eyes: E(48),
+/** The bot faces offered when making or editing a Bot. */
+const FACES = {
+  capsule: { d: rect(10, 38, 80, 44, 22), eyes: E(60, 12), antenna: A(50, 40, 50, 24) },
+  circle: { d: circle(50, 57, 33), eyes: E(57, 11), antenna: A(59, 28, 68, 15) },
+  square: {
+    d: rect(18, 28, 64, 60, 13), eyes: E(57, 11), antenna: A(50, 30, 50, 18, 'square'),
+    parts: rect(10, 48, 10, 20, 3) + rect(80, 48, 10, 20, 3),
   },
-  egg: { d: curve((t) => [50 + 33 * Math.cos(t) * (1 + 0.12 * Math.sin(t)), 51 + 40 * Math.sin(t)]), eyes: E(52) },
-  bean: {
-    d: smooth([[14, 50], [20, 30], [36, 20], [50, 27], [64, 21], [80, 26], [89, 44], [84, 66], [64, 80], [40, 81], [22, 72]]),
-    eyes: E(48),
+  hex: { d: roundPoly(ring(6, 36, 50, 55), 7), eyes: E(56, 10), antenna: A(61, 31, 70, 17) },
+  triangle: { d: roundPoly([[12, 30], [88, 30], [50, 90]], 12), eyes: E(47, 10, 0.9), antenna: A(58, 32, 66, 17) },
+  shield: {
+    d: roundPoly([[16, 26], [50, 20], [84, 26], [82, 62], [50, 90], [18, 62]], 10),
+    eyes: E(52, 10, 0.8), antenna: A(63, 25, 70, 15), visor: rect(27, 41, 46, 23, 10),
   },
-  squircle: {
-    d: curve((t) => {
-      const c = Math.cos(t), s = Math.sin(t);
-      return [50 + 40 * Math.sign(c) * Math.abs(c) ** 0.5, 50 + 40 * Math.sign(s) * Math.abs(s) ** 0.5];
-    }, 64),
-    eyes: E(47),
+  comm: {
+    d: rect(22, 36, 56, 44, 18), eyes: E(58, 10), antenna: A(79, 32, 86, 17),
+    parts: 'M14 62A36 36 0 0 1 86 62L81 62A31 31 0 0 0 19 62Z' + EAR_CUPS,
+    outline: 'M10 62A40 40 0 0 1 90 62L90 80L10 80Z',
   },
-  square: { d: rect(12, 12, 76, 76, 20), eyes: E(47) },
-  tablet: { d: rect(22, 11, 56, 78, 20), eyes: E(44, 8.5) },
-  capsule: { d: rect(10, 26, 80, 48, 24), eyes: E(49) },
-  cylinder: { d: rect(21, 10, 58, 80, 29), eyes: E(44, 8.5) },
-  hex: { d: roundPoly(ring(6, 43, 50, 50), 11), eyes: E(48) },
-  gem: { d: roundPoly([[29, 17], [71, 17], [91, 41], [50, 88], [9, 41]], 9), eyes: E(40, 9, 0.95) },
-  crystal: { d: roundPoly([[50, 7], [85, 50], [50, 93], [15, 50]], 11), eyes: E(49, 7.5, 0.85) },
-  wedge: { d: roundPoly([[50, 11], [91, 84], [9, 84]], 13), eyes: E(62, 8, 0.85) },
-  shield: { d: roundPoly([[14, 13], [86, 13], [84, 58], [50, 91], [16, 58]], 16), eyes: E(44) },
-  dome: { d: 'M10 56A40 40 0 0 1 90 56L90 78Q90 86 82 86L18 86Q10 86 10 78Z', eyes: E(58) },
-  arch: { d: 'M21 46A29 29 0 0 1 79 46L79 82Q79 90 71 90L29 90Q21 90 21 82Z', eyes: E(54, 8.5) },
-  cloud: { d: circle(29, 61, 19) + circle(52, 46, 26) + circle(73, 59, 19) + circle(50, 66, 20), eyes: E(56) },
-  teardrop: {
-    // Classic teardrop curve with its point turned upward.
-    d: curve((t) => [50 + 37 * Math.sin(t) * Math.sin(t / 2), 50 - 40 * Math.cos(t)], 56),
-    eyes: E(60),
+  cyber: {
+    d: roundPoly([[26, 26], [74, 26], [86, 38], [88, 62], [76, 84], [24, 84], [12, 62], [14, 38]], 5),
+    eyes: E(54, 11), antenna: A(62, 28, 70, 15),
   },
-  leaf: { d: 'M20 80A54 54 0 0 1 80 20A54 54 0 0 1 20 80Z', eyes: E(50, 7.5, 0.85) },
-  sparkle: { d: 'M50 6Q61 39 94 50Q61 61 50 94Q39 61 6 50Q39 39 50 6Z', eyes: E(49, 7, 0.8) },
-  clover: {
-    d: ring(3, 18, 50, 51).map(([x, y]) => circle(x, y, 21)).join('') + circle(50, 51, 18),
-    eyes: E(52),
+  blob: {
+    d: smooth([[30, 34], [52, 25], [71, 30], [84, 47], [86, 66], [72, 84], [50, 87], [28, 82], [14, 66], [16, 46]]),
+    eyes: E(57, 10), antenna: A(62, 29, 70, 16),
   },
-  flower: {
-    d: ring(6, 25, 50, 50, -Math.PI / 2 + Math.PI / 6).map(([x, y]) => circle(x, y, 15)).join('') + circle(50, 50, 25),
-    eyes: E(48),
-  },
-  heart: {
-    d: curve((t) => {
-      const x = 16 * Math.sin(t) ** 3;
-      const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
-      return [50 + 2.5 * x, 46 - 2.5 * y];
-    }, 72),
-    eyes: E(46),
-  },
-  house: { d: roundPoly([[50, 10], [90, 44], [90, 88], [10, 88], [10, 44]], 12), eyes: E(60) },
-  star: { d: roundPoly(starPts(5, 45, 25, 50, 54), 7), eyes: E(55, 8, 0.85) },
+  semicircle: { d: 'M10 82A40 40 0 0 1 90 82Q90 86 86 86L14 86Q10 86 10 82Z', eyes: E(68, 11, 0.95), antenna: A(50, 44, 50, 27) },
+  pentagon: { d: roundPoly(starPts(5, 42, 27, 50, 58), 8), eyes: E(60, 9, 0.85), antenna: A(55, 27, 62, 15) },
+} satisfies Record<string, ShapeDef>;
+
+type Face = keyof typeof FACES;
+
+/**
+ * Every stored shape name and the face it shows. Picker names come first; the older names
+ * from earlier versions map onto the closest face, so existing Bots keep a sensible look.
+ */
+const SHAPE_FACE: Record<AvatarShape, Face> = {
+  capsule: 'capsule', circle: 'circle', square: 'square', hex: 'hex', wedge: 'triangle', shield: 'shield',
+  comm: 'comm', cyber: 'cyber', blob: 'blob', dome: 'semicircle', star: 'pentagon',
+  pebble: 'blob', bean: 'blob', egg: 'circle', squircle: 'square', tablet: 'square', cylinder: 'capsule',
+  gem: 'hex', crystal: 'hex', arch: 'semicircle', cloud: 'blob', teardrop: 'circle', leaf: 'blob',
+  sparkle: 'pentagon', clover: 'blob', flower: 'circle', heart: 'circle', house: 'square',
 };
 
-export const SHAPES: Record<AvatarShape, ShapeDef> = BASE as Record<AvatarShape, ShapeDef>;
+export const SHAPES = Object.fromEntries(
+  Object.entries(SHAPE_FACE).map(([shape, face]) => [shape, FACES[face]]),
+) as Record<AvatarShape, ShapeDef>;

@@ -55,7 +55,7 @@ export function SignIn() {
     <div className="signin">
       <div className="signin__card">
         <div className="signin__hero">
-          <img className="signin__logo" src="/logo.svg" alt="Crewbot" width={84} height={84} />
+          <img className="signin__logo" src="/logo.png" alt="Crewbot" width={84} height={84} />
         </div>
         <h1 className="signin__title">Crewbot</h1>
         <p className="signin__sub">AI teammates with their own computers. Hand them a task and they get it done.</p>

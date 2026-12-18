@@ -277,7 +277,7 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   );
 }
 
-const SHAPE_ROWS = [PICKER_SHAPES.slice(0, 7), PICKER_SHAPES.slice(7)];
+const SHAPE_ROWS = [PICKER_SHAPES.slice(0, 6), PICKER_SHAPES.slice(6)];
 
 /** For apps with several connected accounts: which one this Bot acts as. Hidden when there are none. */
 function BotAccounts({ bot }: { bot: Bot }) {

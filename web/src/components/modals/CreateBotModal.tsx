@@ -8,7 +8,7 @@ import { Icon } from '../Icon';
 import { Modal } from './Modal';
 import { useConfigUI } from '../../configStore';
 
-const ROWS = [PICKER_SHAPES.slice(0, 5), PICKER_SHAPES.slice(5, 10), PICKER_SHAPES.slice(10)];
+const ROWS = [PICKER_SHAPES.slice(0, 6), PICKER_SHAPES.slice(6)];
 const COLOR_ROWS = [COLOR_ORDER.slice(0, 6), COLOR_ORDER.slice(6)];
 
 export function CreateBotModal() {

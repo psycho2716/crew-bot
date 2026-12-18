@@ -526,3 +526,4 @@
 .md .hljs-deletion { color: #e06c75; }
 .md .hljs-emphasis { font-style: italic; }
 .md .hljs-strong { font-weight: 600; }
+.dept-mark { flex: none; opacity: 0.7; }

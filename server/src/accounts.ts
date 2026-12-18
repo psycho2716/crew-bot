@@ -20,6 +20,6 @@ export async function findOrCreateUser(email: string, name?: string, preferId?: 
   if (!mayCreateAccount(email)) return null;
   const id = preferId ?? newId('usr');
   await db.prepare('INSERT INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(id, email, name ?? email.split('@')[0], now());
-  await createBot(id, { name: 'Quinn', label: 'Chief of Staff', description: 'Your first stop for anything. Sends a short update at the times you pick and hands work to your other Bots.', avatarShape: 'blob', avatarColor: 'black', isPrimary: true });
+  await createBot(id, { name: 'Quinn', label: 'Chief of Staff', description: 'Your first stop for anything. Sends a short update at the times you pick and hands work to your other Bots.', avatarShape: 'capsule', avatarColor: 'black', isPrimary: true });
   return { id, isNew: true };
 }

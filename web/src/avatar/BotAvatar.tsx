@@ -9,8 +9,8 @@ export function shapeDef(shape: AvatarShape | string): ShapeDef {
   return SHAPES[shape as AvatarShape] ?? SHAPES.blob;
 }
 
-/** Shapes offered in the Create New Bot picker (rows of 5/5/3). */
-export const PICKER_SHAPES: AvatarShape[] = ['blob', 'cloud', 'square', 'sparkle', 'clover', 'heart', 'flower', 'teardrop', 'tablet', 'wedge', 'house', 'star', 'hex'];
+/** Bot faces offered in the Create New Bot picker and in Bot settings. */
+export const PICKER_SHAPES: AvatarShape[] = ['capsule', 'circle', 'square', 'hex', 'wedge', 'shield', 'comm', 'cyber', 'blob', 'dome', 'star'];
 
 interface Props {
   shape: AvatarShape | string;
@@ -26,40 +26,71 @@ interface Props {
 
 /** The part of the 100×100 drawing box that maps onto the slot. */
 const VIEW = { x: 8, w: 84 };
-/** Below this size the eyes are plain white dots (pupils would blur). The chat header pill (24 px) keeps its pupils. */
-const PUPIL_MIN_SIZE = 18;
-const INK = '#1C1C1C';
+const ANTENNA_WIDTH = 4;
+const ANTENNA_BALL = 5;
 
-function Eyes({ def, size }: { def: ShapeDef; size: number }) {
+function Eyes({ def, fill }: { def: ShapeDef; fill: string }) {
   const { y, dx, s } = def.eyes;
-  const pupils = size >= PUPIL_MIN_SIZE;
   return (
-    <g>
-      {[-1, 1].map((side) => {
-        const cx = 50 + side * dx;
-        return (
-          <g key={side}>
-            <ellipse cx={cx} cy={y} rx={7 * s} ry={9 * s} fill="#FFFFFF" />
-            {pupils && <circle cx={cx + 1.1 * s} cy={y + 2 * s} r={4 * s} fill={INK} />}
-            {pupils && <circle cx={cx + 2.5 * s} cy={y + 0.5 * s} r={1.4 * s} fill="#FFFFFF" />}
-          </g>
-        );
-      })}
+    <g fill={fill}>
+      {[-1, 1].map((side) => <ellipse key={side} cx={50 + side * dx} cy={y} rx={5.6 * s} ry={8.4 * s} />)}
     </g>
   );
 }
 
+function Antenna({ def, fill }: { def: ShapeDef; fill: string }) {
+  const { x1, y1, x2, y2, tip } = def.antenna;
+  return (
+    <g fill={fill}>
+      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={fill} strokeWidth={ANTENNA_WIDTH} strokeLinecap="round" />
+      {tip === 'square'
+        ? <rect x={x2 - ANTENNA_BALL} y={y2 - ANTENNA_BALL * 1.6} width={ANTENNA_BALL * 2} height={ANTENNA_BALL * 2} rx={2} />
+        : <circle cx={x2} cy={y2} r={ANTENNA_BALL} />}
+    </g>
+  );
+}
+
+/**
+ * A bot head drawn in the 100×100 box. The eyes (or the visor, around solid eyes) are cut out
+ * of the head, so they show whatever is behind the avatar and follow the light or dark theme.
+ */
+export function BotFace({ def, fill }: { def: ShapeDef; fill: string }) {
+  const id = `face-${useId().replace(/:/g, '')}`;
+  return (
+    <>
+      <defs>
+        <mask id={id} maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+          <rect width="100" height="100" fill="white" />
+          {def.visor && <path d={def.visor} fill="black" />}
+          <Eyes def={def} fill={def.visor ? 'white' : 'black'} />
+        </mask>
+      </defs>
+      <Antenna def={def} fill={fill} />
+      <g mask={`url(#${id})`} fill={fill}>
+        {def.parts && <path d={def.parts} />}
+        <path d={def.d} />
+      </g>
+    </>
+  );
+}
+
+/** Black Bots follow the theme's text colour, so they stay visible (and their cut-out eyes readable) in dark mode. */
+function themedFill(color: string): string {
+  const raw = palette(color).fill;
+  return raw === '#000000' ? 'var(--color-text-primary)' : raw;
+}
+
 export function BotAvatar({ shape, color, size, star, ring, className, title }: Props) {
   const def = shapeDef(shape);
-  const fill = palette(color).fill;
+  const fill = themedFill(color);
+  const outline = def.outline ?? def.d + (def.parts ?? '');
   const unit = VIEW.w / size; // viewBox units per CSS px
   return (
     <span className={`bot-avatar ${className ?? ''}`} style={{ width: size, height: size }} title={title} role="img" aria-label={title}>
       <svg width={size} height={size} viewBox={`${VIEW.x} ${VIEW.x} ${VIEW.w} ${VIEW.w}`} style={{ position: 'absolute', inset: 0, overflow: 'visible' }} aria-hidden>
-        {ring && <path d={def.d} fill="#1C1C1C3D" stroke="#1C1C1C3D" strokeWidth={unit * 2 * 3.4} strokeLinejoin="round" />}
-        {ring && <path d={def.d} fill="#FFFFFF" stroke="#FFFFFF" strokeWidth={unit * 2 * 2.4} strokeLinejoin="round" />}
-        <path d={def.d} fill={fill} />
-        <Eyes def={def} size={size} />
+        {ring && <path d={outline} fill="none" stroke="#1C1C1C3D" strokeWidth={unit * 2 * 3.4} strokeLinejoin="round" />}
+        {ring && <path d={outline} fill="none" stroke="#FFFFFF" strokeWidth={unit * 2 * 2.4} strokeLinejoin="round" />}
+        <BotFace def={def} fill={fill} />
       </svg>
       {star && (
         <span className="bot-avatar__star" style={{ width: size * 0.2667, height: size * 0.2667 }}>
@@ -104,32 +135,57 @@ function groupTones(color: string): GroupTones {
   };
 }
 
-const LEFT_BODY = 'M5.1 33.4C5.1 23.2 7.2 16.7 9.8 16.7C12.4 16.7 14.5 23.2 14.5 33.4C14.5 36.8 12.4 38.3 9.8 38.3C7.2 38.3 5.1 36.8 5.1 33.4Z';
-const RIGHT_BODY = 'M25.5 33.4C25.5 23.2 27.6 16.7 30.2 16.7C32.8 16.7 34.9 23.2 34.9 33.4C34.9 36.8 32.8 38.3 30.2 38.3C27.6 38.3 25.5 36.8 25.5 33.4Z';
-const FRONT_BODY = 'M13.2 32.2C13.2 24.4 16 21.15 20 21.15C24 21.15 26.8 24.4 26.8 32.2C26.8 37.2 23.8 38.5 20 38.5C16.2 38.5 13.2 37.2 13.2 32.2Z';
+/** A small bot bust in the 40×40 group box: capsule head with antenna, eyes and rounded shoulders. */
+interface BotSpot { x: number; y: number; scale: number }
 
-/** Three busts: two behind, one in front, separated by a gap so the cluster stays readable when small. */
+function MiniBot({ x, y, scale, fill }: BotSpot & { fill: string }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${scale})`} fill={fill}>
+      <line x1="0" y1="-6" x2="0" y2="-9.2" stroke={fill} strokeWidth="1.3" strokeLinecap="round" />
+      <circle cx="0" cy="-10" r="1.7" />
+      <rect x="-7" y="-6.4" width="14" height="10" rx="5" />
+      <path d="M-7.5 14.5C-7.5 8.5-4.5 5.6 0 5.6C4.5 5.6 7.5 8.5 7.5 14.5Z" />
+    </g>
+  );
+}
+
+function MiniBotEyes({ x, y, scale }: BotSpot) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${scale})`} fill="black">
+      <ellipse cx="-2.7" cy="-1.4" rx="1.2" ry="1.9" />
+      <ellipse cx="2.7" cy="-1.4" rx="1.2" ry="1.9" />
+    </g>
+  );
+}
+
+const FRONT_BOT: BotSpot = { x: 20, y: 21.5, scale: 1.25 };
+const BACK_BOTS: BotSpot[] = [{ x: 8.6, y: 17.5, scale: 0.9 }, { x: 31.4, y: 17.5, scale: 0.9 }];
+
+/**
+ * Three bots: two behind, one larger in front, separated by a gap so the cluster stays readable when small.
+ * Their eyes are cut out, so they show the background.
+ */
 function CrewMark({ uid, front, back }: { uid: string; front: string; back: string }) {
   return (
     <>
       <defs>
         <mask id={`grp-${uid}`} maskUnits="userSpaceOnUse">
           <rect width="40" height="40" fill="white" />
-          <g fill="black" stroke="black" strokeWidth="2.2" strokeLinejoin="round">
-            <circle cx="20" cy="17.4" r="5.45" />
-            <path d={FRONT_BODY} />
+          <g transform={`translate(${FRONT_BOT.x} ${FRONT_BOT.y}) scale(${FRONT_BOT.scale})`} fill="black" stroke="black" strokeWidth="1.8" strokeLinejoin="round">
+            <rect x="-7" y="-6.4" width="14" height="10" rx="5" />
+            <path d="M-7.5 14.5C-7.5 8.5-4.5 5.6 0 5.6C4.5 5.6 7.5 8.5 7.5 14.5Z" />
           </g>
         </mask>
+        <mask id={`grp-eyes-${uid}`} maskUnits="userSpaceOnUse">
+          <rect width="40" height="40" fill="white" />
+          {[...BACK_BOTS, FRONT_BOT].map((spot, i) => <MiniBotEyes key={i} {...spot} />)}
+        </mask>
       </defs>
-      <g mask={`url(#grp-${uid})`} fill={back}>
-        <circle cx="9.8" cy="12.3" r="4.85" />
-        <path d={LEFT_BODY} />
-        <circle cx="30.2" cy="12.3" r="4.85" />
-        <path d={RIGHT_BODY} />
-      </g>
-      <g fill={front}>
-        <path d={FRONT_BODY} />
-        <circle cx="20" cy="17.4" r="5.45" />
+      <g mask={`url(#grp-eyes-${uid})`}>
+        <g mask={`url(#grp-${uid})`}>
+          {BACK_BOTS.map((spot, i) => <MiniBot key={i} {...spot} fill={back} />)}
+        </g>
+        <MiniBot {...FRONT_BOT} fill={front} />
       </g>
     </>
   );
