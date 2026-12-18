@@ -173,7 +173,6 @@
 .app-settings__nav { display: flex; flex-direction: column; gap: 2px; width: 260px; flex-shrink: 0; padding: 16px 12px; background: var(--color-bg-sidebar); border-right: 0.5px solid var(--color-border-tertiary); }
 .app-settings__back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; height: 30px; padding: 0 10px; margin-bottom: 18px; border-radius: var(--radius-full); font-size: 13px; color: var(--color-text-secondary); }
 .app-settings__back:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
-.app-settings__heading { padding: 0 10px 8px; font-size: 13px; font-weight: 600; line-height: 18px; color: var(--color-text-tertiary); }
 .app-settings__main { position: relative; flex: 1 1 0; min-width: 0; overflow-y: auto; background: var(--color-bg-pane); }
 .app-settings__close { position: absolute; top: 14px; right: 16px; }
 .app-settings__page { display: flex; flex-direction: column; gap: 28px; max-width: 680px; margin: 0 auto; padding: 48px 32px 64px; }
@@ -446,7 +445,6 @@
   .app-settings { flex-direction: column; padding-top: env(safe-area-inset-top); }
   .app-settings__nav { padding-right: 52px; }
   .app-settings__back { margin-bottom: 0; flex-shrink: 0; }
-  .app-settings__heading { display: none; }
   .app-settings__close { top: calc(8px + env(safe-area-inset-top)); right: 8px; position: fixed; z-index: 2; }
   .app-settings__page { padding: 20px 16px calc(40px + env(safe-area-inset-bottom)); gap: 22px; }
   .usage-weeks { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3px; padding: 10px 8px; }

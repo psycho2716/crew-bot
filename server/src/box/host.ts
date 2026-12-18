@@ -16,15 +16,18 @@ import { DOCKER_IMAGE, DockerError, catFile, dockerBox, dockerStatus } from './d
  * the server's own Docker (a self-hosted server), and otherwise fail with "your desktop app is offline".
  *
  * Protocol (JSON text frames on the control socket):
- *   host → server  {t:'hello', device, version, docker, force?}  first message; docker = {ok, version?, error?, image}.
- *                  A newer app takes over from an older one, except that an app without Docker doesn't push out
- *                  one with Docker unless force is set (closed with 4009).
+ *   host → server  {t:'hello', device, version, docker, force?, hosting?, caps?, pc?}  first message;
+ *                  docker = {ok, version?, error?, image}. hosting: the app runs Bot computers (missing = true, for
+ *                  older apps). caps: what the app understands (['pc'] from 0.2.8). pc: "Let Bots use this PC" is on.
+ *                  A newer app takes over from an older one, except that an app without Docker (or not hosting)
+ *                  doesn't push out one that hosts with Docker unless force is set (closed with 4009).
  *   server → host  {t:'welcome', userId, docker:{image, resolution, ramGb, cpu}}   how to build computers
  *   host → server  {t:'status', docker}                      when Docker starts or stops
  *   server → host  {t:'call', id, method, args}               one Docker call (allow-listed on the host)
  *   host → server  {t:'result', id, ok, value?, status?, error?}
  *   server → host  {t:'stream', token, kind:'vnc'|'file', computerId, screen?, path?}
  *   host → server  {t:'stream-failed', token, status?, error}
+ *   server → host  {t:'pc', id, req}                         one PC action (pc-core.ts), answered with {t:'result'}
  * Buffers travel as {$b64: '...'}. For a stream the host opens a second WebSocket to
  * /api/host/stream/<token> and pipes raw bytes (a VNC connection, or a file's contents), so screen
  * traffic never delays calls.
@@ -40,6 +43,11 @@ interface Host {
   device: string;
   version: string;
   docker: HostDockerStatus;
+  /** Runs Bot computers. An app connected only for PC control gets no Docker calls. */
+  hosting: boolean;
+  caps: string[];
+  /** The user turned on "Let Bots use this PC" in this app's tray menu. */
+  pc: boolean;
   pending: Map<number, Pending>;
   nextId: number;
 }
@@ -81,10 +89,12 @@ async function ownerOf(computerId: string): Promise<string | null> {
 }
 
 export const hostFor = (userId: string) => hosts.get(userId) ?? null;
+/** The connected desktop app, only if it runs Bot computers. */
+const hostingFor = (userId: string) => { const h = hosts.get(userId); return h?.hosting ? h : null; };
 
 /** Where this user's local computers run right now, for Settings and for switching to Local Docker. */
 export async function computerStatusFor(userId: string): Promise<ComputerStatus> {
-  const h = hosts.get(userId);
+  const h = hostingFor(userId);
   if (h) return { ...h.docker, via: 'desktop', device: h.device };
   if (process.env.LOCAL_DOCKER !== '0') {
     const d = await dockerStatus();
@@ -93,14 +103,33 @@ export async function computerStatusFor(userId: string): Promise<ComputerStatus>
   return { ok: false, image: false, via: 'desktop', error: 'Open the Crewbot desktop app on your PC (with Docker Desktop running) to run Bot computers there.' };
 }
 
-function call(h: Host, method: string, args: unknown[], timeoutMs: number): Promise<any> {
+function send(h: Host, msg: Record<string, unknown>, what: string, timeoutMs: number): Promise<any> {
   if (h.ws.readyState !== WebSocket.OPEN) return Promise.reject(new DockerError(503, OFFLINE));
   const id = ++h.nextId;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { h.pending.delete(id); reject(new DockerError(504, `The desktop app didn’t answer ${method} in time`)); }, timeoutMs);
+    const timer = setTimeout(() => { h.pending.delete(id); reject(new DockerError(504, `The desktop app didn’t answer ${what} in time`)); }, timeoutMs);
     h.pending.set(id, { resolve, reject, timer });
-    h.ws.send(JSON.stringify({ t: 'call', id, method, args: pack(args) }));
+    h.ws.send(JSON.stringify({ ...msg, id }));
   });
+}
+
+const call = (h: Host, method: string, args: unknown[], timeoutMs: number) => send(h, { t: 'call', method, args: pack(args) }, method, timeoutMs);
+
+/** Why PC control isn't available for this user right now, or null when it is. */
+export function pcUnavailable(userId: string): string | null {
+  const h = hosts.get(userId);
+  if (!h) return 'The Crewbot desktop app isn’t running on your PC. Open it (and sign in) so Bots can use the PC.';
+  if (!h.caps.includes('pc')) return 'Your Crewbot desktop app is too old for PC control. Update it from the tray menu (Check for updates).';
+  if (!h.pc) return `PC control is off on ${h.device}. Turn on “Let Bots use this PC” in the Crewbot tray menu.`;
+  return null;
+}
+
+/** Run one PC action (already checked with checkPcRequest) on the user's connected desktop app. */
+export function callPc(userId: string, req: unknown, timeoutMs = 90_000): Promise<{ device: string; value: any }> {
+  const why = pcUnavailable(userId);
+  if (why) return Promise.reject(new DockerError(503, why));
+  const h = hosts.get(userId)!;
+  return send(h, { t: 'pc', req: pack(req) }, 'the PC action', timeoutMs).then((value) => ({ device: h.device, value }));
 }
 
 function timeoutFor(method: string, args: unknown[]): number {
@@ -125,7 +154,7 @@ type Method = (typeof HOST_METHODS)[number];
 /** Run one Docker call for a computer on its owner's desktop app, or else on the server's Docker. */
 async function run(computerId: string, method: Method, args: unknown[]): Promise<any> {
   const owner = await ownerOf(computerId);
-  const h = owner ? hosts.get(owner) : null;
+  const h = owner ? hostingFor(owner) : null;
   if (h) return call(h, method, [computerId, ...args], timeoutFor(method, [computerId, ...args]));
   if (await serverDockerOk()) return (dockerBox as any)[method](computerId, ...args);
   throw new DockerError(503, OFFLINE);
@@ -139,7 +168,7 @@ const via = (method: Method) => (computerId: string, ...args: unknown[]) => run(
  */
 export const computerBox = {
   async createComputer(userId: string): Promise<{ id: string; status: string; name: string }> {
-    const h = hosts.get(userId);
+    const h = hostingFor(userId);
     const c = h ? await call(h, 'createComputer', [userId], timeoutFor('createComputer', [])) : (await serverDockerOk()) ? await dockerBox.createComputer(userId) : null;
     if (!c) throw new DockerError(503, OFFLINE);
     owners.set(c.id, userId);
@@ -215,7 +244,7 @@ function socketPipe(sock: Evented, write?: (b: Buffer) => void): Pipe {
 export async function openFile(userId: string, d: { computerId: string; path: string }): Promise<Pipe> {
   const owner = await ownerOf(d.computerId);
   if (owner !== userId) throw new DockerError(404, 'File not found');
-  if (hosts.get(userId)) return openStream(userId, { kind: 'file', computerId: d.computerId, path: d.path });
+  if (hostingFor(userId)) return openStream(userId, { kind: 'file', computerId: d.computerId, path: d.path });
   if (!(await serverDockerOk())) throw new DockerError(503, OFFLINE);
   const proc = catFile(d.computerId, d.path);
   const p = socketPipe(proc.stdout);
@@ -224,7 +253,7 @@ export async function openFile(userId: string, d: { computerId: string; path: st
 
 /** Connect to a screen's VNC server (the relay in vnc.ts does the RFB handshake over this). */
 export async function openVnc(userId: string, computerId: string, screen: string): Promise<Pipe> {
-  if (hosts.get(userId)) return openStream(userId, { kind: 'vnc', computerId, screen });
+  if (hostingFor(userId)) return openStream(userId, { kind: 'vnc', computerId, screen });
   if (!(await serverDockerOk())) throw new DockerError(503, OFFLINE);
   const port = await dockerBox.vncPort(computerId, screen);
   const sock = net.connect({ host: '127.0.0.1', port });
@@ -238,7 +267,7 @@ interface StreamWait { userId: string; resolve: (ws: WebSocket) => void; reject:
 const streamWaits = new Map<string, StreamWait>();
 
 function openStream(userId: string, req: { kind: 'vnc' | 'file'; computerId: string; screen?: string; path?: string }): Promise<Pipe> {
-  const h = hosts.get(userId);
+  const h = hostingFor(userId);
   if (!h || h.ws.readyState !== WebSocket.OPEN) return Promise.reject(new DockerError(503, OFFLINE));
   const token = crypto.randomBytes(24).toString('base64url');
   return new Promise<WebSocket>((resolve, reject) => {
@@ -346,13 +375,19 @@ export function attachComputerHost(server: Server) {
         if (m?.t !== 'hello') return ws.close(4400, 'hello expected');
         clearTimeout(hello);
         const old = hosts.get(user.id);
-        if (old && old.docker.ok && !m?.docker?.ok && !m.force) return ws.close(4009, 'another PC with Docker is hosting');
+        const hosting = m?.hosting !== false;
+        const device = String(m.device ?? 'PC').replace(/[^\p{L}\p{N} ._'()-]/gu, '').slice(0, 60) || 'PC';
+        // The same PC reconnecting (say, after a tray setting changed) always takes over its own old connection.
+        if (old && old.device !== device && old.hosting && old.docker.ok && !(hosting && m?.docker?.ok) && !m.force) return ws.close(4009, 'another PC with Docker is hosting');
         if (old) { dropHost(old, 'Another desktop app took over'); try { old.ws.close(4000, 'replaced by another desktop app'); } catch { /* */ } }
         h = {
           ws, userId: user.id, pending: new Map(), nextId: 0,
-          device: String(m.device ?? 'PC').replace(/[^\p{L}\p{N} ._'()-]/gu, '').slice(0, 60) || 'PC',
+          device,
           version: String(m.version ?? '').slice(0, 20),
           docker: sanitizeStatus(m.docker),
+          hosting,
+          caps: Array.isArray(m.caps) ? m.caps.filter((c: unknown) => typeof c === 'string').slice(0, 20) : [],
+          pc: m.pc === true,
         };
         hosts.set(user.id, h);
         ws.send(JSON.stringify({ t: 'welcome', userId: user.id, docker: { image: DOCKER_IMAGE, resolution: env.orgoResolution, ramGb: env.orgoRamGb, cpu: env.orgoCpu } }));

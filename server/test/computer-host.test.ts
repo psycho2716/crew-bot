@@ -177,7 +177,8 @@ test('screen and file streams go over a second socket that only the owner can op
 
 test('a desktop app without Docker doesn’t push out one that has it, unless asked to', async () => {
   const good = await fakeHost(alice, () => ({ ok: true, value: { success: true, output: 'good', exit_code: 0 } }));
-  const noDocker = await fakeHost(alice, undefined, { docker: { ok: false, image: false, error: 'Docker isn’t running' } });
+  // Another PC (the same PC reconnecting always replaces its own old connection).
+  const noDocker = await fakeHost(alice, undefined, { device: 'Laptop', docker: { ok: false, image: false, error: 'Docker isn’t running' } });
   assert.equal(await noDocker.closed, 4009);
   assert.equal((await host.computerBox.bash(alice.boxId, 'default', 'echo', 30)).output, 'good');
   const forced = await fakeHost(alice, undefined, { docker: { ok: false, image: false }, force: true });

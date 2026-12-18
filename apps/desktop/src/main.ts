@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, session, shell, type IpcMainInvokeEvent, type Rectangle } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { startComputerHost, type HostState } from './host';
+import { runPcAction } from './pc';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const ICON = path.join(STATIC, 'icon.png');
 
 // ---------- settings ----------
 
-interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; bounds?: Rectangle }
+interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; pcControl?: boolean; bounds?: Rectangle }
 const configFile = () => path.join(app.getPath('userData'), 'config.json');
 let config: Config = {};
 function loadConfig() {
@@ -39,6 +40,16 @@ function normalizeUrl(raw: string): string | null {
 const serverUrl = () => normalizeUrl(config.serverUrl ?? '') ?? normalizeUrl(__DEFAULT_SERVER_URL__) ?? 'http://localhost:8787';
 const closeToTray = () => config.closeToTray !== false;
 const hostComputers = () => config.hostComputers !== false;
+/** "Let Bots use this PC": off until the user turns it on (Bots then open apps, print, lock, restart… on this PC). */
+const pcControl = () => config.pcControl === true;
+/** The connection to the server is needed for either job. */
+const hostWanted = () => hostComputers() || pcControl();
+/** Apply a change to either tray setting: the server learns of it in a fresh hello. */
+function applyHostSettings() {
+  const want = hostWanted();
+  if (want && host.state().kind !== 'off') host.reconnect();
+  else host.setEnabled(want);
+}
 const isServerPage = (url: string) => { try { return new URL(url).origin === serverUrl(); } catch { return false; } };
 const isSetupPage = (url: string) => url.startsWith('file://') && url.includes('/static/');
 
@@ -135,6 +146,9 @@ const host = startComputerHost({
   buildDir: app.isPackaged ? path.join(process.resourcesPath, 'docker-desktop') : path.join(__dirname, '..', '..', '..', 'docker', 'desktop'),
   version: app.getVersion(),
   onState: () => buildTray(),
+  hosting: hostComputers,
+  pcEnabled: pcControl,
+  runPc: (req) => runPcAction(req, { hosting: hostComputers() }),
 });
 
 function hostLabel(s: HostState): string {
@@ -163,7 +177,8 @@ function buildTray() {
     { type: 'separator' },
     { label: hostLabel(hs), enabled: false },
     ...(hs.kind === 'replaced' ? [{ label: 'Host Bot computers on this PC instead', click: () => host.reconnect(true) }] : []),
-    { label: 'Run Bot computers on this PC', type: 'checkbox', checked: hostComputers(), click: (i) => { config.hostComputers = i.checked; saveConfig(); host.setEnabled(i.checked); buildTray(); } },
+    { label: 'Run Bot computers on this PC', type: 'checkbox', checked: hostComputers(), click: (i) => { config.hostComputers = i.checked; saveConfig(); applyHostSettings(); buildTray(); } },
+    { label: 'Let Bots use this PC', type: 'checkbox', checked: pcControl(), click: (i) => { config.pcControl = i.checked; saveConfig(); applyHostSettings(); buildTray(); } },
     { type: 'separator' },
     { label: 'Start with Windows', type: 'checkbox', checked: login.openAtLogin, click: (i) => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); } },
     { label: 'Keep running when the window is closed', type: 'checkbox', checked: closeToTray(), click: (i) => { config.closeToTray = i.checked; saveConfig(); } },
@@ -252,7 +267,7 @@ if (!app.requestSingleInstanceLock()) {
     loadConfig();
     createWindow(process.argv.includes('--hidden'));
     buildTray();
-    host.setEnabled(hostComputers());
+    host.setEnabled(hostWanted());
     // Signing in or out in the window changes the session cookie: reconnect the Computer Host.
     session.defaultSession.cookies.on('changed', (_e, cookie, cause, removed) => {
       if (cookie.name !== SESSION_COOKIE) return;

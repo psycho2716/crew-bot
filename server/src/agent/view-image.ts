@@ -13,6 +13,25 @@ const MAX_BYTES = 3_000_000;
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+type BashFn = (cmd: string, timeoutS: number) => Promise<{ output?: string; exit_code?: number }>;
+
+/**
+ * Copy `size` bytes of a file on a Bot's computer back to the server, in base64 chunks small enough for one
+ * shell call's output. Shared by view_image and pc_control (sending a file to the user's PC). Throws on a
+ * failed or short read.
+ */
+export async function readComputerFile(bash: BashFn, filePath: string, size: number): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  for (let off = 0; off < size; off += CHUNK_BYTES) {
+    const r = await bash(`tail -c +${off + 1} -- ${shq(filePath)} | head -c ${CHUNK_BYTES} | base64 -w0`, 60);
+    if (r.exit_code !== 0) throw new Error(`Couldn't read the file back: ${(r.output ?? '').slice(-200)}`);
+    parts.push(Buffer.from((r.output ?? '').trim(), 'base64'));
+  }
+  const data = Buffer.concat(parts);
+  if (data.length !== size) throw new Error(`Read ${data.length} of ${size} bytes of the file`);
+  return data;
+}
+
 const SHRINK_SCRIPT = String.raw`
 import sys, json, os
 src, page, out, max_side = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
@@ -59,14 +78,9 @@ export async function viewImageOnComputer(computerId: string, filePath: string, 
     if (info.error) return { ok: false, error: info.error };
     const size = Number(info.bytes);
     if (!size || size > MAX_BYTES) return { ok: false, error: `Unexpected picture size (${size} bytes)` };
-    const parts: Buffer[] = [];
-    for (let off = 0; off < size; off += CHUNK_BYTES) {
-      const r = await orgo.bash(computerId, undefined, `tail -c +${off + 1} ${tmp} | head -c ${CHUNK_BYTES} | base64 -w0`, 60);
-      if (r.exit_code !== 0) return { ok: false, error: `Couldn't read the picture back: ${(r.output ?? '').slice(-200)}` };
-      parts.push(Buffer.from((r.output ?? '').trim(), 'base64'));
-    }
-    const bytes = Buffer.concat(parts);
-    if (bytes.length !== size) return { ok: false, error: `Read ${bytes.length} of ${size} bytes of the picture` };
+    let bytes: Buffer;
+    try { bytes = await readComputerFile((cmd, t) => orgo.bash(computerId, undefined, cmd, t), tmp, size); }
+    catch (e: any) { return { ok: false, error: String(e?.message ?? e) }; }
     return { ok: true, dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}`, width: info.width ?? 0, height: info.height ?? 0, pages: info.pages };
   } finally {
     await orgo.bash(computerId, undefined, `rm -f ${tmp}`, 20).catch(() => {});

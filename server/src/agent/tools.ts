@@ -21,6 +21,7 @@ import { fillSecrets, fillSecretsDeep, hideSecrets } from '../privacy.js';
 import { createRoom, postToRoom } from './rooms.js';
 import { listSkills } from './skills.js';
 import { APP_CONTROL, appControlPolicy, appControlSpec, isPrimaryBot, runAppControl } from './app-control.js';
+import { PC_CONTROL, pcControlPolicy, pcControlSpec, runPcControl } from './pc-control.js';
 import { COLORS, MAX_BOTS, SHAPES, botCount, createBot } from '../bots.js';
 import { normalizeQuestionFields } from '../questions.js';
 import type { ActivityKind, SecretField } from '../types.js';
@@ -1121,6 +1122,11 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; when:
     tools: ['mcp_servers', 'mcp_tools', 'mcp_call'],
     when: /\bmcps?\b|model context protocol/i,
   },
+  pc: {
+    about: "the user's own PC (where the Crewbot desktop app runs): open apps, files and links, print, notify, screenshot, volume, lock, sleep, restart, shut down",
+    tools: [PC_CONTROL],
+    when: /\b(pc|laptop|my (computer|desktop|screen)|print\w*|printer|shut ?down|turn off|restart|reboot|lock (it|the|my)|sleep|volume|mute|unmute|open (the |my )?(app|program|file|folder))\b/i,
+  },
   team: {
     about: 'make, change and list Bots, group chats, and manage temporary helpers',
     tools: ['create_bot', 'update_bot', 'list_bots', 'create_group', 'post_to_group', 'list_subagents', 'message_subagent', 'stop_subagent'],
@@ -1159,6 +1165,12 @@ TOOLS.push(
     activity: 'working',
     label: 'Changing app settings',
     impl: (a, ctx) => runAppControl(a, ctx),
+  },
+  {
+    ...pcControlSpec,
+    activity: 'working',
+    label: 'Using your PC',
+    impl: (a, ctx) => runPcControl(a, ctx),
   },
   {
     name: 'load_tools',
@@ -1236,6 +1248,7 @@ async function decisionForSlug(userId: string, slug: string, candidates: readonl
 
 export async function policyFor(userId: string, toolName: string, args: any): Promise<{ decision: Decision; key: string; toolkit?: string; title: string }> {
   if (toolName === APP_CONTROL) return await appControlPolicy(userId, args);
+  if (toolName === PC_CONTROL) return await pcControlPolicy(userId, args);
   if (toolName === 'mcp_servers') return await mcpPolicy(userId, args);
   if (toolMap.has(toolName) || DISCOVERY_META_TOOLS.has(toolName)) return { decision: 'allow', key: toolName, title: toolName };
   let slugs = innerToolSlugs(toolName, args);

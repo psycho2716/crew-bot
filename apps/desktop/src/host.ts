@@ -2,11 +2,14 @@ import net from 'node:net';
 import os from 'node:os';
 import WebSocket from 'ws';
 import { boxNameFor, DOCKER_PREFIX, DockerError, makeDocker, type DockerBackend } from '../../../server/src/box/docker-core';
+import { checkPcRequest, type PcRequest } from '../../../server/src/box/pc-core';
 
 /**
  * Computer Host: runs the user's Bot computers in Docker on this PC for a Crewbot server in the cloud.
  * Connects out to <server>/api/host/connect with the signed-in session; the protocol is described in
  * server/src/box/host.ts. Only the calls in METHODS run, and only on this user's own computer.
+ * The same connection carries PC control (pc.ts) when the user turned on "Let Bots use this PC"; an app that only
+ * does PC control tells the server it isn't hosting, so it gets no Docker calls.
  */
 
 export type HostState =
@@ -28,6 +31,12 @@ export interface HostOptions {
   buildDir: string;
   version: string;
   onState: (s: HostState) => void;
+  /** "Run Bot computers on this PC" is on. */
+  hosting: () => boolean;
+  /** "Let Bots use this PC" is on. */
+  pcEnabled: () => boolean;
+  /** Run one PC action (already checked again here). */
+  runPc: (req: PcRequest) => Promise<unknown>;
 }
 
 /** Keep in step with HOST_METHODS in server/src/box/host.ts. */
@@ -99,7 +108,7 @@ export function startComputerHost(opts: HostOptions) {
     ws = sock;
     const force = forceNext;
     forceNext = false;
-    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', device: os.hostname(), version: opts.version, docker, force })));
+    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', device: os.hostname(), version: opts.version, docker, force, hosting: opts.hosting(), caps: ['pc'], pc: opts.pcEnabled() })));
     sock.on('message', (data, isBinary) => { if (!isBinary) void onMessage(sock, data.toString()); });
     sock.on('unexpected-response', (_req, res) => {
       if (res.statusCode === 401) setState({ kind: 'signed-out' });
@@ -135,7 +144,7 @@ export function startComputerHost(opts: HostOptions) {
       if (JSON.stringify(d) !== backendKey) { backend = make(d); backendKey = JSON.stringify(d); }
       await sendStatus(true);
       statusTimer = setInterval(() => void sendStatus(), 60_000);
-      if (!upgraded) { upgraded = true; backend.upgradeStaleBoxes().catch(() => {}); }
+      if (!upgraded && opts.hosting()) { upgraded = true; backend.upgradeStaleBoxes().catch(() => {}); }
       return;
     }
     if (!userId) return;
@@ -146,6 +155,7 @@ export function startComputerHost(opts: HostOptions) {
         const method = String(m.method);
         const args = unpack(Array.isArray(m.args) ? m.args : []);
         if (!METHODS.has(method)) throw new DockerError(400, `Not allowed: ${method}`);
+        if (!opts.hosting()) throw new DockerError(503, 'This PC doesn’t run Bot computers (turned off in the tray menu)');
         let value: unknown;
         if (method === 'createComputer') value = await backend.dockerBox.createComputer(userId);
         else {
@@ -156,6 +166,19 @@ export function startComputerHost(opts: HostOptions) {
         if (method === 'createComputer' || method === 'start') void sendStatus();
       } catch (e: any) {
         reply({ ok: false, status: e?.status ?? 500, error: String(e?.message ?? e).slice(0, 500) });
+      }
+      return;
+    }
+    if (m.t === 'pc') {
+      const reply = (r: object) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ t: 'result', id: m.id, ...r })); };
+      try {
+        if (!opts.pcEnabled()) throw new DockerError(403, 'PC control is off on this PC. Turn on “Let Bots use this PC” in the Crewbot tray menu.');
+        const raw = unpack(m.req ?? {});
+        const file = raw?.file && Buffer.isBuffer(raw.file.data) ? { name: String(raw.file.name ?? ''), data: raw.file.data as Buffer } : undefined;
+        const value = await opts.runPc(checkPcRequest(raw, file));
+        reply({ ok: true, value: pack(value) });
+      } catch (e: any) {
+        reply({ ok: false, status: e?.status ?? 400, error: String(e?.message ?? e).slice(0, 500) });
       }
       return;
     }

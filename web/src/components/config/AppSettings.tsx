@@ -53,7 +53,6 @@ export function AppSettings() {
     <div className="app-settings" role="dialog" aria-modal="true" aria-label="Settings">
       <aside className="app-settings__nav">
         <button type="button" className="app-settings__back" onClick={close}><Glyph name="arrow_left" size={14} /> Back to Bots</button>
-        <div className="app-settings__heading">Settings</div>
         {SECTIONS.map((s) => (
           <button key={s.id} type="button" className={`cfg-nav__item${section === s.id ? ' is-active' : ''}`} onClick={() => open(s.id)} aria-current={section === s.id || undefined}>
             {s.label}
