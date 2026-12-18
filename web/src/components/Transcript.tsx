@@ -15,6 +15,7 @@ import { Markdown } from './Markdown';
 import { MentionInline } from './MentionText';
 import { sentBlocks, sentOnly } from '../lib/botThread';
 import { jumpToMessage, useReply } from '../lib/reply';
+import { splitMarkdown } from '../lib/mdSegments';
 
 type Item =
   | { kind: 'divider'; key: string; ts: number }
@@ -61,12 +62,14 @@ function fileSize(n: number) {
   return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function Attachments({ items }: { items: AttachmentRef[] }) {
-  const images = items.filter((a) => /^image\/(png|jpe?g|gif|webp)$/.test(a.mime));
+const isImage = (a: AttachmentRef) => /^image\/(png|jpe?g|gif|webp)$/.test(a.mime);
+
+function Attachments({ items, className = 'bubble__files' }: { items: AttachmentRef[]; className?: string }) {
+  const images = items.filter(isImage);
   const files = items.filter((a) => !images.includes(a));
   const [viewing, setViewing] = useState<AttachmentRef | null>(null);
   return (
-    <div className="bubble__files">
+    <div className={className}>
       {viewing && <FileViewer file={{ kind: 'sent', id: viewing.id, name: viewing.name, mime: viewing.mime, size: viewing.size }} onClose={() => setViewing(null)} />}
       {images.length > 0 && (
         <div className="bubble__images">
@@ -103,18 +106,26 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
     setPicking(false);
     api.react(botId, row.seq, emoji).catch(() => {});
   };
+  // Bot replies are laid out like chat apps do: prose runs together, each table in a wider bubble of its own.
+  const agentText = side === 'left' && b.text ? b.text.replace(/\[secret ([A-Z0-9_]+)\]/g, '`🔒 $1`') : '';
+  const segments = useMemo(() => (agentText ? splitMarkdown(agentText) : [{ kind: 'prose' as const, text: agentText }]), [agentText]);
+  const firstTable = segments[0]?.kind === 'table';
+  // Pictures sit under the message on their own, like in chat apps; other files stay in the bubble.
+  const pictures = (b.attachments ?? []).filter(isImage);
+  const files = (b.attachments ?? []).filter((a) => !isImage(a));
+  const showBubble = !!(b.text || files.length || b.replyTo || b.citations?.length || !pictures.length);
   return (
     <div className={`bubble-wrap is-${side}`} id={`msg-${row.seq}`}>
       <div className="bubble-col">
-      <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}`}>
+      {showBubble && <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}${firstTable ? ' is-table' : ''}`}>
         {b.replyTo && (
           <button type="button" className="bubble__quote" title="Show the message this replies to" onClick={() => jumpToMessage(b.replyTo!.seq)}>
             <span className="bubble__quote-name">{b.replyTo.name}</span>
             <span className="bubble__quote-text"><MentionInline text={b.replyTo.text} /></span>
           </button>
         )}
-        {b.attachments && b.attachments.length > 0 && <Attachments items={b.attachments} />}
-        {b.text ? (side === 'right' ? <div className="bubble__plain"><WithSecrets text={b.text} /></div> : <Markdown text={b.text.replace(/\[secret ([A-Z0-9_]+)\]/g, '`🔒 $1`')} />) : !b.attachments?.length && <Markdown text=" " />}
+        {files.length > 0 && <Attachments items={files} />}
+        {b.text ? (side === 'right' ? <div className="bubble__plain"><WithSecrets text={b.text} /></div> : <Markdown text={segments[0].text} />) : !files.length && <Markdown text=" " />}
         {b.citations && b.citations.length > 0 && (
           <div className="bubble__cites">
             {b.citations.filter((c) => /^https?:\/\//i.test(c.url)).slice(0, 6).map((c, i) => {
@@ -124,7 +135,13 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
             })}
           </div>
         )}
-      </div>
+      </div>}
+      {segments.slice(1).map((seg, i) => (
+        <div key={i} className={`bubble is-agent is-more${seg.kind === 'table' ? ' is-table' : ''}${b.streaming ? ' is-streaming' : ''}`}>
+          <Markdown text={seg.text} />
+        </div>
+      ))}
+      {pictures.length > 0 && <Attachments items={pictures} className={`bubble-pictures is-${side}`} />}
       {b.hidden && b.hidden.length > 0 && (
         <div className="bubble__private" title={`Saved as ${b.hidden.map((h) => h.name).join(', ')}. Bots use them by name and never see the values. Manage them in the Bot's settings under Keys.`}>
           <Icon name="lock" size={12} /> Kept private from the AI: {[...new Set(b.hidden.map((h) => h.label))].join(', ')}

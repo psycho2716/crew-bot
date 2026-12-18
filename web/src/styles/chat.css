@@ -496,3 +496,33 @@
 .dept-dropzone { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 6px 8px; padding: 10px 8px; border-radius: 10px; border: 1.5px dashed var(--color-border-secondary, rgba(127,127,127,0.4)); font-size: 12px; line-height: 16px; text-align: center; color: var(--color-text-tertiary); }
 .dept-dropzone.is-drop { border-color: var(--bot-action, var(--color-primary)); color: var(--color-text-primary); background: var(--color-bg-hover); }
 .dept-dropzone.is-out { margin-top: 4px; }
+
+/* A long Bot reply is laid out as a run of bubbles: prose together, each table on its own, wider. */
+.bubble.is-more { margin-top: 4px; }
+.bubble.is-table { max-width: min(760px, 100%); padding: 6px 4px 6px 14px; }
+.bubble.is-table .md th, .bubble.is-table .md td { padding: 8px 14px 8px 0; }
+.bubble.is-table .md tr:last-child td { border-bottom: 0; }
+
+/* Pictures someone sends sit under the message on their own, not inside a bubble. */
+.bubble-pictures { margin-top: 4px; }
+.bubble-pictures .bubble__images { gap: 4px; }
+.bubble-pictures.is-right .bubble__images { justify-content: flex-end; }
+.bubble-pictures .bubble__images button { padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 14px; }
+.bubble-pictures .bubble__images img { max-width: 240px; max-height: 240px; border-radius: 14px; box-shadow: var(--bubble-ring); }
+
+/* Math */
+.md .katex { font-size: 1.05em; }
+.md .katex-display { margin: 6px 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+
+/* Code highlighting: colours that read on both themes. */
+.md pre code.hljs { display: block; color: var(--color-ink); }
+.md .hljs-comment, .md .hljs-quote { color: var(--color-text-tertiary, #8a8a8a); font-style: italic; }
+.md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-literal, .md .hljs-built_in, .md .hljs-type { color: #c678dd; }
+.md .hljs-string, .md .hljs-attr-value, .md .hljs-regexp, .md .hljs-addition { color: #7fb26a; }
+.md .hljs-number, .md .hljs-symbol, .md .hljs-bullet { color: #d19a66; }
+.md .hljs-title, .md .hljs-function .hljs-title, .md .hljs-title.function_ { color: #4fa3e0; }
+.md .hljs-attr, .md .hljs-variable, .md .hljs-template-variable, .md .hljs-property { color: #e5a050; }
+.md .hljs-meta, .md .hljs-tag, .md .hljs-name { color: #56b6c2; }
+.md .hljs-deletion { color: #e06c75; }
+.md .hljs-emphasis { font-style: italic; }
+.md .hljs-strong { font-weight: 600; }

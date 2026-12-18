@@ -1,6 +1,11 @@
 import { Children, memo, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import rehypeHighlight from 'rehype-highlight';
+import 'katex/dist/katex.min.css';
+import { normalizeMath } from '../lib/mdSegments';
 import { MentionInline } from './MentionText';
 
 function mentionChildren(children: ReactNode): ReactNode {
@@ -28,11 +33,15 @@ const components: Components = {
   ),
 };
 
-/** Assistant message markdown: paragraphs, lists, blockquotes, inline code, code blocks (screen 02), tables. */
+// Single $ stays plain text so prices ("$5 and $10") aren't read as math; $$…$$ is math.
+const remarkPlugins = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as const;
+const rehypePlugins = [[rehypeKatex, { throwOnError: false, strict: 'ignore' }], [rehypeHighlight, { detect: true }]] as const;
+
+/** Assistant message markdown: paragraphs, lists, blockquotes, code with highlighting, tables and math. */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={remarkPlugins as any} rehypePlugins={rehypePlugins as any} components={components}>{normalizeMath(text)}</ReactMarkdown>
     </div>
   );
 });

@@ -224,3 +224,5 @@ Global (user-level) install, also 2026-12-16: `install.ps1 --profile minimal --t
 - Drive C: is nearly full (a few GB free). Large downloads and Docker images go on D: where possible.
 - Postgres returns `bigint` and `numeric` as numbers here (parsers set in `db.ts`). Boolean-like columns stay 0/1 integers, as in SQLite.
 - Group chats are rows in `bots` with `kind='room'` and a JSON `members` column. Helpers are hidden Bots with `parent_bot_id`.
+
+- **Chat display like Grok Bot (2026-12-18, shipped in desktop 0.2.6):** Bot replies are split into a run of bubbles (`splitMarkdown` in `web/src/lib/mdSegments.ts`): prose blocks together, each top-level table in its own wider bubble (`.bubble.is-table`). `Markdown.tsx` adds math (remark-math with single-$ off so prices stay text, rehype-katex; `normalizeMath` turns \( \) and \[ \] into $$) and code highlighting (rehype-highlight, colours in `chat.css`). Pictures someone sends render under the message on their own (`.bubble-pictures`), other files stay in the bubble. Not yet seen in a browser.
