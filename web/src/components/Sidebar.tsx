@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState, type DragEvent } from 'react';
 import { useConfigUI } from '../configStore';
 import { TasksIsland } from './config/TasksView';
 import type { Bot } from '@shared/types';
@@ -11,6 +11,11 @@ import { Menu } from './Menu';
 import { UserAvatar } from './UserAvatar';
 import { PHONE, useMedia } from '../lib/media';
 import { DepartmentNameModal, DepartmentSection, departmentMenuItems, groupByDepartment, moveToDepartment, renameDepartmentLocally, useFoldedDepartments } from './Departments';
+
+/** Drag and drop in the Bot list: what is being dragged, and the two drop targets that aren't departments. */
+const DRAG_TYPE = 'application/x-crewbot-bot';
+const NO_DEPT = '\u0000none';
+const NEW_DEPT = '\u0000new';
 
 
 
@@ -75,13 +80,52 @@ export function Sidebar() {
   const [newDeptFor, setNewDeptFor] = useState<Bot | null>(null);
   const needsLook = (b: Bot) => !!live[b.id]?.isRunning || !!live[b.id]?.awaiting || b.unread > 0;
 
+  // Drag a Bot (or group chat) onto a department to move it there, onto the top list to take it out,
+  // or onto "New department" to start one. The ⋯ menu does the same without a mouse.
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const dragging = dragId ? others.find((b) => b.id === dragId) ?? null : null;
+  const endDrag = () => { setDragId(null); setOver(null); };
+  const dragProps = (b: Bot) => (collapsed ? {} : {
+    draggable: true,
+    onDragStart: (e: DragEvent<HTMLElement>) => {
+      e.dataTransfer.setData(DRAG_TYPE, b.id);
+      e.dataTransfer.setData('text/plain', displayName(b));
+      e.dataTransfer.effectAllowed = 'move';
+      setRowMenu(null);
+      setDragId(b.id);
+    },
+    onDragEnd: endDrag,
+  });
+  const dropProps = (target: string) => ({
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      if (!dragId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (over !== target) setOver(target);
+    },
+    onDragLeave: (e: DragEvent<HTMLElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === target ? null : o));
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData(DRAG_TYPE) || dragId;
+      endDrag();
+      const b = others.find((x) => x.id === id);
+      if (!b) return;
+      if (target === NEW_DEPT) { setNewDeptFor(b); return; }
+      const dept = target === NO_DEPT ? null : target;
+      if ((b.department ?? null) !== dept) void moveToDepartment(b, dept);
+    },
+  });
+
   const row = (b: Bot) =>
     collapsed ? (
       <button key={b.id} type="button" className={`bot-rail-item${selectedBotId === b.id ? ' is-selected' : ''}`} onClick={() => selectBot(b.id)} title={displayName(b)}>
         <BotAvatarFor bot={b} size={36} />
       </button>
     ) : (
-      <div key={b.id} className="bot-row-wrap" onContextMenu={(e) => { e.preventDefault(); setRowMenu(b.id); }}>
+      <div key={b.id} className={`bot-row-wrap${dragId === b.id ? ' is-dragging' : ''}`} onContextMenu={(e) => { e.preventDefault(); setRowMenu(b.id); }} {...dragProps(b)}>
         <BotRow bot={b} selected={selectedBotId === b.id} running={!!live[b.id]?.isRunning} awaiting={live[b.id]?.awaiting?.reason ?? null} onSelect={selectBot} />
         <button type="button" className="bot-row__more" onClick={() => setRowMenu(rowMenu === b.id ? null : b.id)} aria-haspopup="menu" aria-expanded={rowMenu === b.id} aria-label={`${displayName(b)} options`} title="Move to a department">
           <Icon name="more" size={14} opacity={0.6} />
@@ -124,7 +168,10 @@ export function Sidebar() {
           </div>
         )}
         <div className="bot-list">
-          {loose.map(row)}
+          <div className={`bot-list__loose${over === NO_DEPT ? ' is-drop' : ''}`} {...(collapsed ? {} : dropProps(NO_DEPT))}>
+            {loose.map(row)}
+            {dragging?.department && <div className="dept-dropzone is-out">Drop here to take {displayName(dragging)} out of {dragging.department}</div>}
+          </div>
           {departments.map((d) => {
             const isFolded = folded.includes(d.name);
             if (collapsed) {
@@ -135,9 +182,15 @@ export function Sidebar() {
             return (
               <DepartmentSection key={d.name} name={d.name} items={d.items} folded={isFolded} onToggle={() => toggleFold(d.name)}
                 attention={d.items.some(needsLook)} renderRow={row} allNames={deptNames} onSelect={selectBot} openId={selectedBotId}
+                dropProps={dropProps(d.name)} isDropTarget={over === d.name && dragging?.department !== d.name}
                 onRenamed={(from, to) => { renameDepartmentLocally(from, to); renameFold(from, to); }} />
             );
           })}
+          {dragging && (
+            <div className={`dept-dropzone is-new${over === NEW_DEPT ? ' is-drop' : ''}`} {...dropProps(NEW_DEPT)}>
+              <Icon name="plus" size={12} opacity={0.7} /> Drop here for a new department
+            </div>
+          )}
           {!collapsed && others.length === 0 && (
             <button type="button" className="bot-list__empty" onClick={() => setModal('create')}>
               <span className="bot-list__empty-plus"><Icon name="plus" size={14} opacity={0.66} /></span>

@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="#download-for-windows"><b>Download for Windows</b></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-you-can-do">Features</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
@@ -32,6 +33,16 @@
 Give a Bot a job, connect the apps it needs, and follow its work in chat. Each Bot has a name, a look, its own memory, and a desktop you can watch or take over. Bots can work together, run recurring tasks, and talk with you over voice.
 
 Crewbot is a self-hosted runtime for these AI teammates that you can run and modify yourself. You bring your own API keys; conversations, settings, and agent state live in a local SQLite database.
+
+## Download for Windows
+
+**[⬇ Download Crewbot for Windows](https://github.com/psycho2716/crew-bot/releases/latest)** (latest release) · [direct link to 0.2.2](https://github.com/psycho2716/crew-bot/releases/download/v0.2.2/Crewbot-Setup-0.2.2.exe) (116 MB)
+
+1. Download `Crewbot-Setup-x.y.z.exe` from the [latest release](https://github.com/psycho2716/crew-bot/releases/latest) and run it.
+2. The installer isn't code-signed yet, so Windows SmartScreen may warn you: choose **More info → Run anyway**.
+3. Sign in. The app connects to the hosted Crewbot server, which only lets in invited accounts. To use your own server instead, open the tray icon → **Server address…** and enter its URL (see [Quick start](#quick-start) to run one).
+
+The app adds a tray icon, can start with Windows, and can run the Bots' computers on your PC with Docker (tray → **Run Bot computers on this PC**). It checks for updates from the GitHub releases (tray → **Check for updates**).
 
 ## What you can do
 

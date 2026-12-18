@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode, type HTMLAttributes } from 'react';
 import type { Bot } from '@shared/types';
 import { api } from '../lib/api';
 import { configApi } from '../lib/configApi';
@@ -101,7 +101,7 @@ export function DepartmentNameModal({ title, initial, taken, onSave, onClose }: 
 }
 
 /** A department heading with its rows. Folded, it shows a dot when something inside needs a look. */
-export function DepartmentSection({ name, items, folded, onToggle, attention, renderRow, allNames, onSelect, onRenamed, openId }: {
+export function DepartmentSection({ name, items, folded, onToggle, attention, renderRow, allNames, onSelect, onRenamed, openId, dropProps, isDropTarget }: {
   name: string;
   items: Bot[];
   folded: boolean;
@@ -113,6 +113,9 @@ export function DepartmentSection({ name, items, folded, onToggle, attention, re
   onRenamed: (from: string, to: string | null) => void;
   /** The open chat: still shown when the department is folded. */
   openId?: string | null;
+  /** Drag and drop: drop a Bot here to move it into this department. */
+  dropProps?: HTMLAttributes<HTMLElement>;
+  isDropTarget?: boolean;
 }) {
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -128,7 +131,7 @@ export function DepartmentSection({ name, items, folded, onToggle, attention, re
     { label: 'Ungroup', sub: 'Keeps the Bots and chats, removes the heading', icon: 'close', danger: true, separatorBefore: true, onSelect: () => { void ungroup(); } },
   ];
   return (
-    <section className={`dept${folded ? ' is-folded' : ''}`} aria-label={name}>
+    <section className={`dept${folded ? ' is-folded' : ''}${isDropTarget ? ' is-drop' : ''}`} aria-label={name} {...dropProps}>
       <div className="dept__head">
         <button type="button" className="dept__toggle" onClick={onToggle} aria-expanded={!folded}>
           <Icon name={folded ? 'chev_right' : 'chev_down'} size={12} opacity={0.6} />

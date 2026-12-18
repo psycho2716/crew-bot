@@ -486,3 +486,13 @@
 }
 .bubble__voice.is-verified { color: var(--color-success-text); background: var(--color-success-bg); }
 .bubble__voice.is-unverified { color: var(--color-danger-text); background: color-mix(in srgb, var(--color-danger-text) 12%, transparent); }
+
+/* ---------- drag Bots between departments ---------- */
+.bot-row-wrap[draggable="true"] { cursor: grab; }
+.bot-row-wrap.is-dragging { opacity: 0.4; }
+.bot-list__loose { border-radius: 10px; min-height: 4px; transition: background-color 120ms, box-shadow 120ms; }
+.bot-list__loose.is-drop, .dept.is-drop { background: var(--color-bg-hover); box-shadow: inset 0 0 0 1.5px var(--bot-action, var(--color-primary)); border-radius: 10px; }
+.dept { transition: background-color 120ms, box-shadow 120ms; }
+.dept-dropzone { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 6px 8px; padding: 10px 8px; border-radius: 10px; border: 1.5px dashed var(--color-border-secondary, rgba(127,127,127,0.4)); font-size: 12px; line-height: 16px; text-align: center; color: var(--color-text-tertiary); }
+.dept-dropzone.is-drop { border-color: var(--bot-action, var(--color-primary)); color: var(--color-text-primary); background: var(--color-bg-hover); }
+.dept-dropzone.is-out { margin-top: 4px; }
