@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { configApi, type AutoModels, type ProviderDraft, type ProviderPreset, type ProviderState } from '../../lib/configApi';
 import { ConfirmButton, Field, Segmented, Switch } from './ui';
 import { ModelCombo } from './ModelCombo';
-import { ExtraProvidersSection } from './ExtraProvidersSection';
+import { ProviderList } from './ExtraProvidersSection';
 import { SpendLimitsSection } from './SpendLimitsSection';
 import { loadModelCatalog, reloadModelCatalog, subscribeModelCatalog } from '../../lib/modelCatalog';
 
@@ -26,6 +26,7 @@ export function AiProviderSection() {
   const [busy, setBusy] = useState<'save' | 'test' | 'models' | null>(null);
   const [test, setTest] = useState<TestResult>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [editingMain, setEditingMain] = useState(false);
 
   const fill = (s: ProviderState) => {
     setState(s);
@@ -105,6 +106,7 @@ export function AiProviderSection() {
       await configApi.saveAiProvider(draft());
       void reloadModelCatalog();
       fill(await configApi.aiProvider());
+      setEditingMain(false);
       setNote({ ok: true, text: 'Saved. Your Bots use this from their next message.' });
     } catch (e) {
       setNote({ ok: false, text: (e as Error).message });
@@ -133,21 +135,33 @@ export function AiProviderSection() {
       </div>
 
       <section className="cfg-section">
-        <div className="cfg-card">
-          <div className="cfg-row">
-            <div className="cfg-row__text">
-              <div className="cfg-row__title">In use: {activeName}</div>
-              <div className="cfg-row__sub">{cur ? 'Set for your account.' : 'Nothing set for your account yet.'}</div>
-            </div>
-            {cur && state.serverDefault && (
-              <ConfirmButton className="cfg-btn cfg-btn--secondary" confirmLabel="Use default" onConfirm={reset}>Reset to default</ConfirmButton>
-            )}
-          </div>
+        <div className="cfg-section__label">Your providers</div>
+        <div className="cfg-field__hint">
+          The default provider runs Bots that have no model of their own. Add more to use their models too: they show up in
+          every model list as <b>name::model</b>, so Auto can use a free model for quick work and a paid one for hard work.
         </div>
+        <ProviderList
+          presets={state.presets}
+          onDefaultChanged={async () => { fill(await configApi.aiProvider()); setEditingMain(false); setNote({ ok: true, text: 'Default provider changed.' }); }}
+          defaultRow={(
+            <div className="cfg-row">
+              <div className="cfg-row__text">
+                <div className="cfg-row__title">{activeName} <span className="provider-default-tag">Default</span></div>
+                <div className="cfg-row__sub">{cur ? `${cur.baseURL}${cur.hasKey ? ` · key ${cur.keyHint}` : ''}` : 'Nothing set for your account yet.'}</div>
+              </div>
+              {cur && <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => setEditingMain((v) => !v)}>{editingMain ? 'Close' : 'Edit'}</button>}
+              {cur && state.serverDefault && (
+                <ConfirmButton className="cfg-btn cfg-btn--secondary" confirmLabel="Use default" onConfirm={reset}>Reset to default</ConfirmButton>
+              )}
+            </div>
+          )}
+        />
+        {note && !(editingMain || !cur) && <div className={note.ok ? 'cfg-ok' : 'cfg-error'}>{note.text}</div>}
       </section>
 
+      {(editingMain || !cur) && (<>
       <section className="cfg-section">
-        <div className="cfg-section__label">Provider</div>
+        <div className="cfg-section__label">{cur ? 'Edit the default provider' : 'Default provider'}</div>
         <div className="provider-grid" role="radiogroup" aria-label="Provider">
           {options.map((p) => (
             <button key={p.id} type="button" role="radio" aria-checked={preset === p.id} className={`provider-tile${preset === p.id ? ' is-active' : ''}`} onClick={() => pickPreset(p.id)}>
@@ -205,13 +219,13 @@ export function AiProviderSection() {
         {note && <div className={note.ok ? 'cfg-ok' : 'cfg-error'}>{note.text}</div>}
 
         <div className="provider-actions">
+          {cur && <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy !== null} onClick={() => { fill(state); setEditingMain(false); }}>Cancel</button>}
           <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy !== null || !model.trim()} onClick={runTest}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
           <button type="button" className="cfg-btn cfg-btn--primary" disabled={busy !== null || !model.trim() || !baseURL.trim()} onClick={save}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
         </div>
         <div className="cfg-field__hint">Voice calls always use xAI’s realtime voice. Built-in web search is only available on xAI and OpenAI (X search only on xAI).</div>
       </section>
-
-      <ExtraProvidersSection presets={state.presets} />
+      </>)}
 
       {cur && <AutoModelSection />}
 
@@ -249,10 +263,11 @@ function AutoModelSection() {
     return off;
   }, []);
   // Labels follow the list being edited, so a model shows "(free)" as soon as it is added.
-  const freeMap = useMemo(() => Object.fromEntries(freeList.map((m) => [m, auto?.free.detected[m] ?? 'you marked it free'])), [freeList, auto]);
+  const freeMap = useMemo(() => ({ ...(freeOnly ? {} : auto?.free.detected ?? {}), ...Object.fromEntries(freeList.map((m) => [m, auto?.free.detected[m] ?? 'you marked it free'])) }), [freeList, auto, freeOnly]);
   if (!auto) return null;
 
-  const tierOptions = freeOnly ? freeList : models;
+  // Every model from every provider; free ones are tagged, and Free models only decides what Auto uses.
+  const tierOptions = [...new Set([...models, ...freeList])];
   const dirty = fast !== auto.chosen.fast || powerful !== auto.chosen.powerful || standard !== auto.chosen.standard || freeOnly !== auto.chosen.freeOnly || listEdited;
   const save = async () => {
     setBusy(true); setNote(null);
@@ -336,7 +351,7 @@ function AutoModelSection() {
             <ModelCombo id="auto-standard" value={standard} options={tierOptions} free={freeMap} placeholder={auto.models.standard || auto.guessed.standard || ''} onChange={(v) => { setStandard(v); setNote(null); }} />
           </Field>
         ) : (
-          <Field label="Standard" htmlFor="auto-standard" hint="The account model above.">
+          <Field label="Standard" htmlFor="auto-standard" hint="The default provider’s model.">
             <input id="auto-standard" className="text-input" value={auto.models.standard} disabled readOnly />
           </Field>
         )}

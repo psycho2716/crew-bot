@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { env } from '../env.js';
 import { requireUser, type AuthVars } from '../lib/auth.js';
 import { PRESETS, presetById, type ApiStyle } from './presets.js';
-import { buildProvider, providerFor, checkBaseUrl, clearProvider, deleteExtraProvider, getExtraProviderRow, getProviderRow, listExtraProviderRows, modelRef, saveExtraProvider, saveProvider, splitModelRef, storedKey, type ExtraProviderInput, type ProviderInput } from './store.js';
+import { buildProvider, providerFor, checkBaseUrl, clearProvider, deleteExtraProvider, getExtraProviderRow, getProviderRow, listExtraProviderRows, modelRef, makeExtraDefault, saveExtraProvider, saveProvider, splitModelRef, storedKey, type ExtraProviderInput, type ProviderInput } from './store.js';
 import { completeText } from './adapt.js';
 import { extraListings, freeInListing, freeLabels, freeModels, getRouting, inputLabels, inputLabelsFromListing, lastPick, listModelInfo, setRouting, tierModels } from './auto.js';
 import { db } from '../db.js';
@@ -237,6 +237,16 @@ providerApi.patch('/extra/:id', async (c) => {
   if (typeof r === 'string') return c.json({ error: r }, 400);
   try { return c.json({ provider: extraView(await saveExtraProvider(userId, r.input, cur.id)) }); }
   catch (e: any) { return c.json({ error: e?.message ?? String(e) }, 400); }
+});
+
+/** Make an extra provider the default one; the current default joins the list. */
+providerApi.post('/extra/:id/default', async (c) => {
+  const userId = c.get('user').id;
+  const b = await c.req.json().catch(() => ({})) as any;
+  try {
+    await makeExtraDefault(userId, c.req.param('id'), String(b.model ?? ''), (id) => presetById(id)?.name ?? '');
+  } catch (e: any) { return c.json({ error: e?.message ?? 'Could not change the default provider' }, 400); }
+  return c.json({ ok: true });
 });
 
 providerApi.delete('/extra/:id', async (c) => {

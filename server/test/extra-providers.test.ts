@@ -84,3 +84,27 @@ test('a turned-off or unknown provider falls back to the default model, never an
   assert.equal(stolen.baseURL, 'https://integrate.api.nvidia.com/v1');
   assert.equal(stolen.model, 'meta/llama-3.3-70b-instruct');
 });
+
+test('making an extra provider the default swaps them and keeps every saved model choice working', async () => {
+  const u = 'usr_prv_swap';
+  await db.prepare('INSERT INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(u, 'swap@test.local', 'Tester', now());
+  await store.saveProvider(u, { preset: 'nvidia', baseURL: 'https://integrate.api.nvidia.com/v1', api: 'chat', model: 'meta/llama-3.3-70b-instruct', vision: false, apiKey: 'nv-swap-key' });
+  const x = await store.saveExtraProvider(u, { name: 'Grok', preset: 'xai', baseURL: 'https://api.x.ai/v1', api: 'responses', vision: true, apiKey: 'xai-swap-key' });
+  const { setRouting, getRouting } = await import('../src/providers/auto.js');
+  await setRouting(u, { fast: 'meta/llama-3.3-70b-instruct', powerful: 'grok::grok-4.7', freeList: ['meta/llama-3.3-70b-instruct'] });
+
+  await assert.rejects(store.makeExtraDefault(u, x.id, '', () => 'NVIDIA NIM'));
+  await store.makeExtraDefault(u, x.id, 'grok-4.7', () => 'NVIDIA NIM');
+
+  const main = await store.getProviderRow(u);
+  assert.equal(main.preset, 'xai');
+  assert.equal(main.model, 'grok-4.7');
+  assert.equal(store.storedKey(main), 'xai-swap-key');
+  const rows = await store.listExtraProviderRows(u);
+  assert.deepEqual(rows.map((r: any) => r.slug), ['nvidia-nim']);
+  assert.equal(store.storedKey(rows[0]), 'nv-swap-key');
+  const r = await getRouting(u);
+  assert.equal(r.fast, 'nvidia-nim::meta/llama-3.3-70b-instruct');
+  assert.equal(r.powerful, 'grok-4.7');
+  assert.deepEqual(r.freeList, ['nvidia-nim::meta/llama-3.3-70b-instruct']);
+});

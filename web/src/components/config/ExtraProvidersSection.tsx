@@ -1,24 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { configApi, type ExtraProvider, type ExtraProviderDraft, type ProviderPreset } from '../../lib/configApi';
 import { ConfirmButton, Field, Segmented, Switch } from './ui';
-import { reloadModelCatalog } from '../../lib/modelCatalog';
+import { loadModelCatalog, reloadModelCatalog } from '../../lib/modelCatalog';
+import { ModelCombo } from './ModelCombo';
 
 type Note = { ok: boolean; text: string } | null;
 
 /**
- * Settings → AI provider → More providers: providers next to the main one, so Auto can mix free models
- * from one (Groq, NVIDIA) with paid ones from another (an xAI key). Their models appear in every model
- * list as "name::model".
+ * Settings → AI provider → Your providers: the default provider first (its row comes from the caller),
+ * then any others. Models on the others show up in every model list as "name::model", so Auto can use
+ * a free model from one and a paid one from another. Any of them can be made the default.
  */
-export function ExtraProvidersSection({ presets }: { presets: ProviderPreset[] }) {
+export function ProviderList({ presets, defaultRow, onDefaultChanged }: { presets: ProviderPreset[]; defaultRow: ReactNode; onDefaultChanged: () => void }) {
   const [list, setList] = useState<ExtraProvider[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ExtraProvider | 'new' | null>(null);
+  const [promoting, setPromoting] = useState<ExtraProvider | null>(null);
 
   const load = () => configApi.extraProviders().then((r) => { setList(r.providers); setError(null); }).catch((e) => setError((e as Error).message));
   useEffect(() => { void load(); }, []);
 
-  const changed = async () => { setEditing(null); await load(); void reloadModelCatalog(); };
+  const changed = async () => { setEditing(null); setPromoting(null); await load(); void reloadModelCatalog(); };
   const toggle = async (p: ExtraProvider, enabled: boolean) => {
     try { await configApi.updateExtraProvider(p.id, { enabled }); await changed(); } catch (e) { setError((e as Error).message); }
   };
@@ -28,37 +30,69 @@ export function ExtraProvidersSection({ presets }: { presets: ProviderPreset[] }
   const presetName = (id: string) => presets.find((x) => x.id === id)?.name ?? 'Custom';
 
   return (
-    <section className="cfg-section">
-      <div className="cfg-section__label">More providers</div>
-      <div className="cfg-field__hint">
-        Add other providers next to the one above, for example free models on Groq or NVIDIA and a paid xAI key.
-        Their models show up in every model list as <b>name::model</b>, so Auto can use a free model for quick work and a paid one for hard work.
-      </div>
+    <>
       {error && <div className="cfg-error">{error}</div>}
-      {list === null && !error && <div className="cfg-empty cfg-empty--flat">Loading…</div>}
-      {list && list.length > 0 && (
-        <div className="cfg-card">
-          {list.map((p) => (
-            <div key={p.id} className="cfg-row">
-              <div className="cfg-row__text">
-                <div className="cfg-row__title">{p.name} <span className="extra-provider__slug">{p.slug}::</span></div>
-                <div className="cfg-row__sub">{presetName(p.preset)} · {p.baseURL}{p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.enabled ? '' : ' · off'}</div>
-              </div>
-              <Switch on={p.enabled} label={`Use ${p.name}`} onChange={(v) => toggle(p, v)} />
-              <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => setEditing(p)}>Edit</button>
-              <ConfirmButton confirmLabel="Remove" onConfirm={() => remove(p)}>Remove</ConfirmButton>
+      <div className="cfg-card">
+        {defaultRow}
+        {(list ?? []).map((p) => (
+          <div key={p.id} className="cfg-row">
+            <div className="cfg-row__text">
+              <div className="cfg-row__title">{p.name} <span className="extra-provider__slug">{p.slug}::</span></div>
+              <div className="cfg-row__sub">{presetName(p.preset)} · {p.baseURL}{p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.enabled ? '' : ' · off'}</div>
             </div>
-          ))}
-        </div>
-      )}
+            <Switch on={p.enabled} label={`Use ${p.name}`} onChange={(v) => toggle(p, v)} />
+            <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => { setPromoting(p); setEditing(null); }}>Make default</button>
+            <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => { setEditing(p); setPromoting(null); }}>Edit</button>
+            <ConfirmButton confirmLabel="Remove" onConfirm={() => remove(p)}>Remove</ConfirmButton>
+          </div>
+        ))}
+      </div>
+      {promoting && <MakeDefaultForm provider={promoting} onDone={async () => { await changed(); onDefaultChanged(); }} onCancel={() => setPromoting(null)} />}
       {editing ? (
         <ExtraProviderForm presets={presets} current={editing === 'new' ? null : editing} onDone={changed} onCancel={() => setEditing(null)} />
       ) : (
         <div className="provider-actions">
-          <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => setEditing('new')}>Add a provider</button>
+          <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => { setEditing('new'); setPromoting(null); }}>Add a provider</button>
         </div>
       )}
-    </section>
+    </>
+  );
+}
+
+/** Pick the default model on a provider that is about to become the default one. */
+function MakeDefaultForm({ provider, onDone, onCancel }: { provider: ExtraProvider; onDone: () => void; onCancel: () => void }) {
+  const [models, setModels] = useState<string[]>([]);
+  const [free, setFree] = useState<Record<string, string>>({});
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const prefix = `${provider.slug}::`;
+
+  useEffect(() => {
+    void loadModelCatalog().then((c) => {
+      setModels(c.models.filter((m) => m.startsWith(prefix)).map((m) => m.slice(prefix.length)));
+      setFree(Object.fromEntries(Object.entries(c.free ?? {}).filter(([m]) => m.startsWith(prefix)).map(([m, why]) => [m.slice(prefix.length), why])));
+    });
+  }, [prefix]);
+
+  const save = async () => {
+    setBusy(true); setNote(null);
+    try { await configApi.makeDefaultProvider(provider.id, model.trim()); onDone(); }
+    catch (e) { setNote((e as Error).message); setBusy(false); }
+  };
+
+  return (
+    <div className="cfg-card extra-provider__form">
+      <div className="cfg-section__label">Make {provider.name} the default</div>
+      <Field label="Default model" htmlFor="promote-model" hint="Bots without a model of their own use it. Your current default provider stays in the list, and your saved model choices keep working.">
+        <ModelCombo id="promote-model" value={model} options={models} free={free} placeholder="model-id" onChange={setModel} />
+      </Field>
+      {note && <div className="cfg-error">{note}</div>}
+      <div className="provider-actions">
+        <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="button" className="cfg-btn cfg-btn--primary" disabled={busy || !model.trim()} onClick={save}>{busy ? 'Saving…' : 'Make default'}</button>
+      </div>
+    </div>
   );
 }
 

@@ -276,3 +276,58 @@ export async function resolveExtraProvider(userId: string, slug: string, model: 
   if (!row || row.slug !== slug || !row.enabled) return null;
   return buildExtraProvider(userId, row, model);
 }
+
+/**
+ * Make one of the extra providers the account's default (main) provider, with `model` as its default
+ * model. The old main provider becomes an extra provider, so nothing is lost, and every saved model
+ * choice (Auto tiers, the free list, Bots' models) is rewritten so it keeps pointing at the same model.
+ */
+export async function makeExtraDefault(userId: string, id: string, model: string, presetName: (preset: string) => string): Promise<void> {
+  const x = await getExtraProviderRow(userId, id);
+  if (!x) throw new Error('No such provider');
+  const m = String(model ?? '').trim().slice(0, 200);
+  if (!m || splitModelRef(m).slug) throw new Error('Give the default model as the provider’s own model id');
+  const main = await getProviderRow(userId);
+
+  // The old main provider moves into the list under a free name.
+  let oldSlug: string | null = null;
+  if (main) {
+    const base = presetName(main.preset) || 'Previous provider';
+    for (const name of [base, `${base} (previous)`, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${base} ${n}`)]) {
+      try {
+        const row = await saveExtraProvider(userId, { name, preset: main.preset, baseURL: main.base_url, api: main.api === 'responses' ? 'responses' : 'chat', vision: !!main.vision, apiKey: storedKey(main) || undefined });
+        oldSlug = row.slug;
+        break;
+      } catch (e: any) { if (!/already have a provider/i.test(String(e?.message))) throw e; }
+    }
+    if (!oldSlug) throw new Error('Rename one of your providers first: no free name is left for the current default.');
+  }
+  await saveProvider(userId, { preset: x.preset, baseURL: x.base_url, api: x.api === 'responses' ? 'responses' : 'chat', model: m, vision: !!x.vision, apiKey: storedKey(x) });
+  await db.prepare('DELETE FROM extra_providers WHERE id=? AND user_id=?').run(x.id, userId);
+
+  // Plain ids meant the old main provider; "<new slug>::id" now means the main one.
+  const rewrite = (ref: string): string => {
+    if (!ref) return ref;
+    const r = splitModelRef(ref);
+    if (r.slug === x.slug) return r.model;
+    if (!r.slug && oldSlug && ref !== 'auto') return modelRef(oldSlug, ref);
+    return ref;
+  };
+  const routing = await db.prepare('SELECT fast, standard, powerful, free_list FROM model_routing WHERE user_id=?').get(userId) as any;
+  if (routing) {
+    let list: string[] | null = null;
+    try { const v = routing.free_list ? JSON.parse(routing.free_list) : null; if (Array.isArray(v)) list = v.map(String).map(rewrite); } catch { /* keep as is */ }
+    await db.prepare('UPDATE model_routing SET fast=?, standard=?, powerful=?, free_list=? WHERE user_id=?')
+            .run(rewrite(routing.fast ?? ''), rewrite(routing.standard ?? ''), rewrite(routing.powerful ?? ''), list ? JSON.stringify(list) : routing.free_list, userId);
+  }
+  const bots = await db.prepare('SELECT id, model FROM bots WHERE user_id=?').all(userId) as any[];
+  for (const b of bots) {
+    const next = b.model ? rewrite(String(b.model)) : b.model;
+    if (next !== b.model) await db.prepare('UPDATE bots SET model=? WHERE id=?').run(next, b.id);
+  }
+  const prices = await db.prepare('SELECT model FROM model_prices WHERE user_id=?').all(userId) as any[];
+  for (const p of prices) {
+    const next = rewrite(String(p.model));
+    if (next !== p.model) await db.prepare('UPDATE model_prices SET model=? WHERE user_id=? AND model=?').run(next, userId, p.model).catch(() => { /* a price for that name already exists */ });
+  }
+}

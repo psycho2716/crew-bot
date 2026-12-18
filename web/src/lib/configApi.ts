@@ -116,6 +116,7 @@ export const configApi = {
   extraProviders: () => req<{ providers: ExtraProvider[] }>('GET', '/ai-provider/extra'),
   addExtraProvider: (p: ExtraProviderDraft) => req<{ provider: ExtraProvider }>('POST', '/ai-provider/extra', p),
   updateExtraProvider: (id: string, p: Partial<ExtraProviderDraft>) => req<{ provider: ExtraProvider }>('PATCH', `/ai-provider/extra/${encodeURIComponent(id)}`, p),
+  makeDefaultProvider: (id: string, model: string) => req<{ ok: boolean }>('POST', `/ai-provider/extra/${encodeURIComponent(id)}/default`, { model }),
   deleteExtraProvider: (id: string) => req<{ ok: boolean }>('DELETE', `/ai-provider/extra/${encodeURIComponent(id)}`),
   testExtraProvider: (p: ExtraProviderDraft & { id?: string }) => req<{ ok: boolean; ms?: number; models?: number; free?: number; error?: string }>('POST', '/ai-provider/extra/test', p),
   budget: () => req<{ limits: SpendLimits; spend: SpendNow; prices: OwnPrice[] }>('GET', '/ai-provider/budget'),
