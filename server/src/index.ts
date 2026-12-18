@@ -35,6 +35,7 @@ import { startIdleWatcher } from './idle.js';
 import { startMemoryConsolidation } from './agent/memory.js';
 import { importSqliteOnFirstStart } from './import-sqlite.js';
 import { closeInterruptedAutoTasks } from './agent/auto-task.js';
+import { logVoiceprintStatus } from './voiceprint-engine.js';
 
 // A background job that fails (a timer, an event handler) is logged; it must not take the whole server down.
 process.on('unhandledRejection', (e: any) => console.error('[server] unhandled rejection:', e?.stack ?? e));
@@ -80,6 +81,7 @@ if (fs.existsSync(webDist)) {
   app.get('*', (c) => c.html(fs.readFileSync(path.join(webDist, 'index.html'), 'utf8')));
 }
 
+logVoiceprintStatus();
 const server = serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (info) => console.log(`[teammates] server on http://${env.host.includes(':') ? `[${env.host}]` : env.host}:${info.port} (model ${env.xaiModel})`));
 if (!env.allowedEmails.length && !env.openSignup) console.warn('[auth] ALLOWED_EMAILS is not set and SERVER_URL is not localhost: new sign-ups are disabled.');
 if (env.devLoginRequested && !env.devLogin) console.warn('[auth] DEV_LOGIN=1 ignored: dev sign-in only works when HOST is loopback and SERVER_URL is a localhost URL.');

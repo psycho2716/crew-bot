@@ -5,7 +5,7 @@
  * is never sent anywhere else for verification.
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fbank, l2normalise, NUM_MEL_BINS, SAMPLE_RATE, selectAndNormalise, speechFrames } from './voiceprint-features.js';
@@ -25,6 +25,16 @@ type Ort = typeof import('onnxruntime-node');
 let session: Promise<{ ort: Ort; s: import('onnxruntime-node').InferenceSession }> | null = null;
 
 export const voiceprintAvailable = () => existsSync(modelPath());
+
+/** One startup line saying whether Voice ID can run, and if not, what the server looked for. */
+export function logVoiceprintStatus(): void {
+  const file = modelPath();
+  if (existsSync(file)) { console.log(`[voiceprint] model found at ${file}`); return; }
+  const dir = path.dirname(file);
+  let listing = 'folder missing';
+  try { listing = existsSync(dir) ? `folder has: ${readdirSync(dir).join(', ') || '(empty)'}` : 'folder missing'; } catch (e: any) { listing = `folder unreadable: ${e?.message ?? e}`; }
+  console.warn(`[voiceprint] Voice ID off: no model at ${file} (${listing})`);
+}
 
 function loadModel() {
   session ??= (async () => {
