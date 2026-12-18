@@ -25,10 +25,11 @@ import { COLORS, MAX_BOTS, SHAPES, botCount, createBot } from '../bots.js';
 import { normalizeQuestionFields } from '../questions.js';
 import type { ActivityKind, SecretField } from '../types.js';
 import { Cron } from 'croner';
-import { isSilenceNote } from './recovery.js';
+import { isSilenceNote, parseArgs } from './recovery.js';
 import { readImageForBot } from './vision-helper.js';
+import { callMcpTool, deleteMcpServer, getMcpServer, hasEnabledMcpServer, listMcpServers, mcpTools, refreshMcpTools, saveMcpServer, type McpServerInput } from '../mcp.js';
 import { listSecrets, maskSecrets, reservedSecretName, secretEnvPrefix, secretName, secretValues } from '../vault.js';
-import { loginForHost, loginValues, markLoginUsed, totpCode } from '../logins.js';
+import { loginForHost, loginPromptLines, loginValues, markLoginUsed, totpCode } from '../logins.js';
 
 export interface ToolCtx {
   userId: string;
@@ -135,6 +136,37 @@ export async function sendToBot(a: { bot_name?: string; message?: string }, ctx:
   if (isSilenceNote(message)) return { output: 'Not sent: that is a note about staying silent, not a message. If there is nothing to send, call stay_silent.', endTurn: false };
   await ctx.enqueueBotMessage(ctx.botId, target.id, message, reportingHome ? ctx.depth : ctx.depth + 1);
   return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
+}
+
+// ---------- never ask the user for website passwords ----------
+
+/** A password or PIN field. On its own that's fine (DB_PASSWORD, an SMTP or app password). */
+const PASSWORD_FIELD = /pass(word|wd|code|phrase)?\b|\bpin\b|PASSWORD|PASSWD/i;
+/** A username or email field. */
+const USER_FIELD = /user ?name|e-?mail|\blogin\b|USERNAME|EMAIL|LOGIN/i;
+/** Wording about signing in to a website. */
+const SIGN_IN_WORDS = /\b(sign[- ]?in|log[- ]?in|website)\b/i;
+
+/** A website sign-in (username + password, or a password "to sign in"): that's what saved logins are for. */
+export function isWebsiteSignIn(service: string, reason: string, fields: { name?: unknown; label?: unknown }[]): boolean {
+  const text = (f: { name?: unknown; label?: unknown }) => `${f?.name ?? ''} ${f?.label ?? ''}`;
+  if (!fields.some((f) => PASSWORD_FIELD.test(text(f)))) return false;
+  return fields.some((f) => USER_FIELD.test(text(f))) || SIGN_IN_WORDS.test(`${service} ${reason}`);
+}
+/** A password, key or token typed into a plain question card. */
+const SECRET_IN_QUESTION = /\b(pass(word|wd|code|phrase)|api[ _-]?key|secret[ _-]?key|access[ _-]?token|auth[ _-]?token|private[ _-]?key|2fa|otp|one[- ]time code|credentials?)\b/i;
+
+/**
+ * What to tell a Bot that asked the user for a website login: the logins already saved, and how to use
+ * them. Website passwords are typed by fill_saved_login, never collected in the chat.
+ */
+async function useSavedLoginsNote(ctx: ToolCtx, what: string): Promise<string> {
+  const saved = await loginPromptLines(ctx.userId, ctx.botId);
+  const how = 'Open the site\'s sign-in page with open_browser, click the username field and call fill_saved_login (field "username_and_password", submit true; then "2fa_code" if asked). '
+    + 'For "Sign in with Google" (or Microsoft, Apple…), click that button first: the saved login for accounts.google.com (google.com) is used on Google\'s page.';
+  return saved
+    ? `Not shown: ${what}. The user's website logins are already saved, and you must use them instead of asking:\n${saved}\n${how} If none of these fits the site, say which site needs a login and ask the user to add it in Settings → Website logins.`
+    : `Not shown: ${what}. Website passwords are never collected in the chat. Tell the user which site needs a login and ask them to add it in Settings → Website logins, then sign in with fill_saved_login.`;
 }
 
 export const TOOLS: ToolDef[] = [
@@ -788,6 +820,11 @@ export const TOOLS: ToolDef[] = [
       const options = (Array.isArray(a.options) ? a.options : []).map((o: unknown) => String(o).replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 6);
       const fields = normalizeQuestionFields(a.fields);
       if (!options.length && !fields.length) return { output: 'ask_user needs at least one option or one text field.' };
+      // A question card shows what is typed in plain text: never use it for passwords, keys or codes.
+      const asked = `${a.question ?? ''} ${fields.map((f) => `${f.label} ${f.placeholder ?? ''}`).join(' ')}`;
+      if (fields.length && SECRET_IN_QUESTION.test(asked)) {
+        return { output: `${await useSavedLoginsNote(ctx, 'ask_user can\'t ask for passwords, keys or codes')} For an API key or token that isn't saved, use request_secret.` };
+      }
       // "Is Report Drafter done?" is a question for Report Drafter, not the user.
       const about = await askingUserAboutBot(ctx, String(a.question ?? ''), options);
       if (about) {
@@ -835,6 +872,10 @@ export const TOOLS: ToolDef[] = [
       if (!service || !reason) return { output: 'request_secret needs a service and a reason.' };
       const raw = (Array.isArray(a.fields) ? a.fields : []).slice(0, 4);
       if (!raw.length) return { output: 'request_secret needs at least one field.' };
+      // Key cards are for API keys and tokens. A website's username and password go in Website logins.
+      if (isWebsiteSignIn(service, reason, raw)) {
+        return { output: await useSavedLoginsNote(ctx, 'request_secret is for API keys and tokens, not website usernames or passwords') };
+      }
       const existing = new Map((await listSecrets(ctx.userId, ctx.botId)).map((s) => [s.name, s.hint]));
       const fields: SecretField[] = [];
       for (const f of raw) {
@@ -875,6 +916,148 @@ export const TOOLS: ToolDef[] = [
     },
   },
 ];
+
+// ---------- custom MCP servers (Settings → MCP servers), shared by every Bot ----------
+
+const MCP_CHANGE_ACTIONS: Record<string, string> = { add: 'add an MCP server', update: 'change an MCP server', remove: 'remove an MCP server', enable: 'turn on an MCP server', disable: 'turn off an MCP server' };
+const MAX_MCP_TEXT = 40_000;
+
+/** Adding, changing or removing an MCP server needs the user's OK (unless they chose "Always allow"). */
+export async function mcpPolicy(userId: string, args: any): Promise<{ decision: Decision; key: string; title: string }> {
+  const action = String(args?.action ?? 'list');
+  const key = `mcp_servers.${action}`;
+  if (!MCP_CHANGE_ACTIONS[action]) return { decision: 'allow', key, title: `MCP servers: ${action}` };
+  const saved = await db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, key) as { mode: string } | undefined;
+  return { decision: saved?.mode === 'always_allow' ? 'allow' : 'ask', key, title: `MCP servers: ${MCP_CHANGE_ACTIONS[action]}` };
+}
+
+/** An MCP tool result as a tool output: text (secrets masked), pictures when the model can see them. */
+async function mcpResultOutput(ctx: ToolCtx, result: any): Promise<string | any[]> {
+  const secrets = await secretValues(ctx.userId, ctx.botId);
+  const logins = await loginValues(ctx.userId, ctx.botId);
+  let text = '';
+  const images: any[] = [];
+  for (const c of result?.content ?? []) {
+    if (c?.type === 'text') text += (text ? '\n' : '') + String(c.text ?? '');
+    else if (c?.type === 'image' && c.data) images.push({ type: 'input_image', image_url: `data:${c.mimeType ?? 'image/png'};base64,${c.data}`, detail: 'high' });
+    else if (c?.type === 'resource' && c.resource) text += (text ? '\n' : '') + (c.resource.text ? String(c.resource.text) : `[resource ${c.resource.uri ?? ''}]`);
+    else if (c?.type === 'resource_link') text += (text ? '\n' : '') + `[link ${c.name ?? ''} ${c.uri ?? ''}]`;
+  }
+  if (!text && result?.structuredContent) text = JSON.stringify(result.structuredContent);
+  text = maskSecrets(maskSecrets(text || '(no text)', secrets), logins).slice(0, MAX_MCP_TEXT);
+  if (result?.isError) text = `The tool reported an error: ${text}`;
+  if (!images.length) return text;
+  if (ctx.vision === false) return `${text}\n(${images.length} picture(s) left out: your model can't see images.)`;
+  return [{ type: 'input_text', text }, ...images.slice(0, 3)];
+}
+
+/** A JSON object passed as text (or already an object). */
+function parseJsonObject(v: unknown, what: string): Record<string, unknown> {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+  const s = String(v ?? '').trim();
+  if (!s) return {};
+  const parsed = parseArgs(s);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${what} must be a JSON object`);
+  return parsed;
+}
+
+TOOLS.push(
+  {
+    name: 'mcp_servers',
+    description: 'Manage the custom MCP servers every Bot of the user can use (Settings → MCP servers). action list shows them; add/update/remove/enable/disable change them and need the user\'s OK; refresh reloads a server\'s tools. '
+      + 'transport "http" = a remote MCP URL (https, Streamable HTTP), with headers such as {"Authorization": "Bearer $SAVED_KEY_NAME"}. transport "stdio" = a command such as "npx -y @modelcontextprotocol/server-github" that runs on your computer; $NAME in it is filled from saved keys. '
+      + 'If the server needs a key that isn\'t saved, ask for it with request_secret first and refer to it as $NAME.',
+    parameters: obj({
+      action: { type: 'string', enum: ['list', 'add', 'update', 'remove', 'enable', 'disable', 'refresh'] },
+      server: { type: 'string', description: 'Existing server name (update/remove/enable/disable/refresh)' },
+      name: { type: 'string', description: 'Name for a new server, or a new name' },
+      description: { type: 'string', description: 'One line: what it is for' },
+      transport: { type: 'string', enum: ['http', 'stdio'] },
+      url: { type: 'string' },
+      command: { type: 'string' },
+      headers: { type: 'string', description: 'JSON object of header name → value, e.g. {"Authorization": "Bearer $SAVED_KEY_NAME"}. Use $NAME for saved keys, never a raw key.' },
+    }, ['action']),
+    activity: 'working',
+    label: 'Managing MCP servers',
+    impl: async (a, ctx) => {
+      const action = String(a.action ?? 'list');
+      const ref = String(a.server ?? a.name ?? '');
+      try {
+        if (action === 'list') {
+          const list = await listMcpServers(ctx.userId);
+          return { output: JSON.stringify(list.map((s) => ({ name: s.name, description: s.description, transport: s.transport, url: s.url || undefined, command: s.command || undefined, headers: s.headerNames, enabled: s.enabled, tools: s.tools.map((t) => t.name), lastError: s.lastError || undefined }))), summary: `${list.length} MCP servers` };
+        }
+        if (action === 'remove') {
+          const ok = await deleteMcpServer(ctx.userId, ref);
+          return { output: ok ? `Removed the MCP server ${ref}.` : `No MCP server named ${ref}.`, summary: ok ? `Removed ${ref}` : 'Not found' };
+        }
+        if (action === 'refresh') {
+          const tools = await refreshMcpTools(ctx.userId, ctx.botId, ref);
+          return { output: `${ref} has ${tools.length} tools: ${tools.map((t) => t.name).join(', ')}`, summary: `Reloaded ${ref}` };
+        }
+        const input: McpServerInput = {
+          ...(a.name !== undefined ? { name: String(a.name) } : {}),
+          ...(a.description !== undefined ? { description: String(a.description) } : {}),
+          ...(a.transport !== undefined ? { transport: a.transport === 'stdio' ? 'stdio' as const : 'http' as const } : {}),
+          ...(a.url !== undefined ? { url: String(a.url) } : {}),
+          ...(a.command !== undefined ? { command: String(a.command) } : {}),
+          ...(a.headers !== undefined ? { headers: parseJsonObject(a.headers, 'headers') as Record<string, string> } : {}),
+          ...(action === 'enable' ? { enabled: true } : action === 'disable' ? { enabled: false } : {}),
+        };
+        const existing = action === 'add' ? null : await getMcpServer(ctx.userId, ref);
+        if (action !== 'add' && !existing) return { output: `No MCP server named ${ref}.` };
+        const saved = await saveMcpServer(ctx.userId, input, existing?.id, ctx.botId);
+        if (action === 'disable') return { output: `Turned off ${saved.name}.`, summary: `Turned off ${saved.name}` };
+        // Connect now so problems show up straight away.
+        let tools: string[] = [];
+        let problem = '';
+        try { tools = (await refreshMcpTools(ctx.userId, ctx.botId, saved.id)).map((t) => t.name); } catch (e: any) { problem = String(e?.message ?? e); }
+        return {
+          output: problem
+            ? `Saved ${saved.name}, but it didn't connect: ${problem}`
+            : `Saved ${saved.name}. Every Bot can use it now with mcp_call. Tools: ${tools.join(', ') || 'none listed'}.`,
+          summary: `${action === 'add' ? 'Added' : 'Updated'} ${saved.name}`,
+        };
+      } catch (e: any) {
+        return { output: `Couldn't ${action} the MCP server: ${e?.message ?? e}`, summary: 'MCP server not changed' };
+      }
+    },
+  },
+  {
+    name: 'mcp_tools',
+    description: 'List the tools of one custom MCP server, with their input schemas, before calling mcp_call.',
+    parameters: obj({ server: { type: 'string' }, tool: { type: 'string', description: 'Optional: only this tool' } }, ['server']),
+    activity: 'working',
+    label: 'Looking at MCP tools',
+    impl: async (a, ctx) => {
+      try {
+        const { server, tools } = await mcpTools(ctx.userId, ctx.botId, String(a.server ?? ''));
+        const pick = a.tool ? tools.filter((t) => t.name === String(a.tool)) : tools;
+        const out = JSON.stringify(pick.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })));
+        return { output: out.length > MAX_MCP_TEXT ? `${out.slice(0, MAX_MCP_TEXT)}… (cut; ask for one tool with tool)` : out, summary: `${server.name}: ${tools.length} tools` };
+      } catch (e: any) {
+        return { output: JSON.stringify({ ok: false, error: String(e?.message ?? e).slice(0, 600) }), summary: 'MCP server unavailable' };
+      }
+    },
+  },
+  {
+    name: 'mcp_call',
+    description: 'Call a tool on a custom MCP server. arguments must match the tool\'s inputSchema (see mcp_tools). Use $NAME for saved keys.',
+    parameters: obj({ server: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'string', description: 'The tool\'s arguments as a JSON object, e.g. {"query": "…"}' } }, ['server', 'tool']),
+    activity: 'working',
+    label: 'Using an MCP server',
+    impl: async (a, ctx) => {
+      try {
+        const args = parseJsonObject(a.arguments ?? {}, 'arguments');
+        const { server, result } = await callMcpTool(ctx.userId, ctx.botId, String(a.server ?? ''), String(a.tool ?? ''), args);
+        return { output: await mcpResultOutput(ctx, result), summary: `${server.name}: ${a.tool}${result?.isError ? ' (error)' : ''}` };
+      } catch (e: any) {
+        const secrets = await secretValues(ctx.userId, ctx.botId);
+        return { output: JSON.stringify({ ok: false, error: maskSecrets(String(e?.message ?? e), secrets).slice(0, 600) }), summary: 'MCP call failed' };
+      }
+    },
+  },
+);
 
 // Playwright MCP (built into every computer): structured control of the Bot's own Chrome.
 for (const spec of PLAYWRIGHT_TOOL_SPECS) {
@@ -933,6 +1116,11 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; when:
     tools: ['create_routine', 'list_routines', 'update_routine', 'delete_routine', 'list_event_triggers', 'create_event_routine', 'set_checkins'],
     when: /\b(every|daily|weekly|monthly|hourly|each (day|morning|evening|week|month)|schedul\w*|routines?|remind\w*|check-?ins?|recurring|whenever|cron|trigger\w*|automat\w*|(when|if) (a|an|i|new|someone)\b)/i,
   },
+  mcp: {
+    about: 'custom MCP servers: list, add or change them, see their tools, call a tool',
+    tools: ['mcp_servers', 'mcp_tools', 'mcp_call'],
+    when: /\bmcps?\b|model context protocol/i,
+  },
   team: {
     about: 'make, change and list Bots, group chats, and manage temporary helpers',
     tools: ['create_bot', 'update_bot', 'list_bots', 'create_group', 'post_to_group', 'list_subagents', 'message_subagent', 'stop_subagent'],
@@ -956,6 +1144,8 @@ export async function toolsForTurn(opts: { botId: string; request: string; usedT
   const primary = await isPrimaryBot(opts.botId);
   if (primary) { on.add('routines'); on.add('team'); }
   for (const [g, def] of Object.entries(TOOL_GROUPS)) if (def.when.test(opts.request)) on.add(g);
+  // Custom MCP servers: their tools are on whenever the user has one turned on.
+  if (!on.has('mcp') && (await hasEnabledMcpServer(opts.botId))) on.add('mcp');
   for (const t of opts.usedTools ?? []) { const g = groupOfTool.get(t); if (g) on.add(g); }
   return TOOLS
     .filter((t) => t.name !== APP_CONTROL || primary)
@@ -1046,6 +1236,7 @@ async function decisionForSlug(userId: string, slug: string, candidates: readonl
 
 export async function policyFor(userId: string, toolName: string, args: any): Promise<{ decision: Decision; key: string; toolkit?: string; title: string }> {
   if (toolName === APP_CONTROL) return await appControlPolicy(userId, args);
+  if (toolName === 'mcp_servers') return await mcpPolicy(userId, args);
   if (toolMap.has(toolName) || DISCOVERY_META_TOOLS.has(toolName)) return { decision: 'allow', key: toolName, title: toolName };
   let slugs = innerToolSlugs(toolName, args);
   // Fail closed: a meta tool we can't see inside (or a batch we can't parse) is gated under its own name.

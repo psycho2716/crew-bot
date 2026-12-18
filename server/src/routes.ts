@@ -388,6 +388,79 @@ api.get('/tasks', async (c) => {
   return c.json({ tasks: rows.map((r) => ({ id: r.id, botId: r.bot_id, title: r.title, state: r.state, note: r.note, updatedAt: r.updated_at })) });
 });
 
+// ---------- managing tasks from the Tasks page ----------
+
+/** A task of this user's Bots, with its Bot. */
+async function ownTask(userId: string, id: string): Promise<{ task: any; bot: any } | null> {
+  const task = await db.prepare('SELECT t.* FROM tasks t JOIN bots b ON b.id=t.bot_id WHERE t.id=? AND b.user_id=?').get(id, userId) as any;
+  if (!task) return null;
+  return { task, bot: await getBotRow(task.bot_id) };
+}
+
+/** Rename, or set the state (done / reopen). */
+api.patch('/tasks/:id', async (c) => {
+  const userId = c.get('user').id;
+  const own = await ownTask(userId, c.req.param('id'));
+  if (!own) return c.json({ error: 'not found' }, 404);
+  const b = await c.req.json<{ title?: string; state?: string; note?: string }>().catch(() => ({} as any));
+  const title = typeof b.title === 'string' ? b.title.replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+  if (title === '') return c.json({ error: 'The title is empty' }, 400);
+  const state = b.state === 'done' || b.state === 'working' || b.state === 'needs_input' ? b.state : null;
+  const note = state === 'done' && own.task.state !== 'done' ? 'Marked done by you' : state && state !== 'done' && own.task.state === 'done' ? 'Reopened by you' : null;
+  await db.prepare('UPDATE tasks SET title=COALESCE(?, title), state=COALESCE(?, state), note=COALESCE(?, note), updated_at=? WHERE id=?').run(title, state, typeof b.note === 'string' ? b.note.slice(0, 200) : note, now(), own.task.id);
+  hub.emit(userId, { type: 'tasks', botId: own.task.bot_id });
+  return c.json({ ok: true });
+});
+
+api.delete('/tasks/:id', async (c) => {
+  const userId = c.get('user').id;
+  const own = await ownTask(userId, c.req.param('id'));
+  if (!own) return c.json({ error: 'not found' }, 404);
+  await db.prepare('DELETE FROM tasks WHERE id=?').run(own.task.id);
+  hub.emit(userId, { type: 'tasks', botId: own.task.bot_id });
+  return c.json({ ok: true });
+});
+
+/** Ask the Bot to pick the task up again: a message from the user in its chat. */
+api.post('/tasks/:id/continue', async (c) => {
+  const userId = c.get('user').id;
+  const own = await ownTask(userId, c.req.param('id'));
+  if (!own?.bot) return c.json({ error: 'not found' }, 404);
+  const extra = String((await c.req.json<{ text?: string }>().catch(() => ({} as any))).text ?? '').trim().slice(0, 2000);
+  const text = `Please continue this task: "${own.task.title}"${extra ? `\n${extra}` : ''}`;
+  await deliverUserMessage(userId, own.bot, { text, channel: 'web' });
+  return c.json({ ok: true });
+});
+
+/** Stop work on a task: interrupt the Bot if it is on it, and close the task. */
+api.post('/tasks/:id/stop', async (c) => {
+  const userId = c.get('user').id;
+  const own = await ownTask(userId, c.req.param('id'));
+  if (!own) return c.json({ error: 'not found' }, 404);
+  if (own.task.state === 'working') interrupt(own.task.bot_id);
+  await db.prepare("UPDATE tasks SET state='done', note='Stopped by you', updated_at=? WHERE id=?").run(now(), own.task.id);
+  hub.emit(userId, { type: 'tasks', botId: own.task.bot_id });
+  return c.json({ ok: true });
+});
+
+/** Several tasks at once: mark done or delete. */
+api.post('/tasks/bulk', async (c) => {
+  const userId = c.get('user').id;
+  const b = await c.req.json<{ ids?: string[]; action?: string }>().catch(() => ({} as any));
+  const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).slice(0, 500);
+  if (b.action !== 'done' && b.action !== 'delete') return c.json({ error: 'action must be done or delete' }, 400);
+  const bots = new Set<string>();
+  for (const id of ids) {
+    const own = await ownTask(userId, id);
+    if (!own) continue;
+    if (b.action === 'delete') await db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    else if (own.task.state !== 'done') await db.prepare("UPDATE tasks SET state='done', note='Marked done by you', updated_at=? WHERE id=?").run(now(), id);
+    bots.add(own.task.bot_id);
+  }
+  for (const botId of bots) hub.emit(userId, { type: 'tasks', botId });
+  return c.json({ ok: true, changed: bots.size ? ids.length : 0 });
+});
+
 api.get('/bots/:id/memories', async (c) => {
   const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);

@@ -1,3 +1,4 @@
+import { mcpPromptLines } from '../mcp.js';
 import { db } from '../db.js';
 import { callName, nowFor, profileLines, toUser } from '../profile.js';
 import { getBotRow, listRoutines } from '../store.js';
@@ -29,6 +30,7 @@ export async function systemPrompt(userId: string, botId: string): Promise<strin
   const keyBotId = parent ? String(parent.id) : botId;
   const keys = await secretPromptLines(userId, keyBotId);
   const siteLogins = await loginPromptLines(userId, keyBotId);
+  const mcp = await mcpPromptLines(userId).catch(() => '');
   const team = (await db.prepare("SELECT name, label, is_primary FROM bots WHERE user_id=? AND id<>? AND COALESCE(hidden,0)=0 AND COALESCE(kind,'agent')<>'room'").all(userId, keyBotId) as any[])
     .map((b) => `- ${b.name}${b.label ? ` (${b.label})` : ''}${b.is_primary ? ' [primary Bot]' : ''}`)
     .join('\n');
@@ -101,9 +103,9 @@ ${profile}` : ''}
 ${multi}` : ''}${keys ? `
 - Saved keys and logins, available as environment variables in shell, computer_type, browser_type and browser_fill_form (use "$NAME"; never print or paste their values):
 ${keys}` : ''}${siteLogins ? `
-- Saved website logins. To sign in, open the site's sign-in page, click the field, and call fill_saved_login; you never see or type the username or password, and never ask the user for a password saved here:
+- Saved website logins. To sign in, open the site's sign-in page, click the field, and call fill_saved_login; you never see or type the username or password, and never ask the user for a username, email or password (not in the chat, ask_user or request_secret). For "Sign in with Google" or another sign-in button, click it and use the login saved for that provider's site (google.com):
 ${siteLogins}` : ''}
-${team ? `- Other Bots on the team:\n${team}` : '- You are the only Bot on the team so far.'}
+${mcp ? `- Custom MCP servers (use mcp_tools to see a tool's inputs, then mcp_call; mcp_servers adds or changes servers):\n${mcp}\n` : ''}${team ? `- Other Bots on the team:\n${team}` : '- You are the only Bot on the team so far.'}
 ${routines ? `\n## Your routines\n${routines}` : ''}
 ${skills.text ? `\n## Your skills\n${skills.matched.length ? `Matches this request: ${skills.matched.map((s) => `"${s}"`).join(', ')}. Follow its steps.\n\n` : ''}${skills.text}` : ''}
 ${memories ? `\n## What you remember (follow these preferences)\n${memories}` : ''}

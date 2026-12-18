@@ -4,12 +4,10 @@
 // vision models, the server's default (xAI Grok), then Gemini through the user's or server's Gemini key.
 // With "free models only" on, only free vision models are tried.
 import { buildProvider, providerFor, serverDefault, type ResolvedProvider } from '../providers/store.js';
-import { getRouting, isImageError, isTextOnly, listModelInfo, markTextOnly } from '../providers/auto.js';
+import { VISION_MODEL, getRouting, isImageError, isTextOnly, listModelInfo, markTextOnly } from '../providers/auto.js';
 import { geminiConfig } from '../gemini.js';
 import { recordUsage } from '../usage.js';
 
-/** Model ids that take images, by name. Conservative: a miss only means the next candidate is tried. */
-const VISION_MODEL = /(vision|[-_/.]vl\b|[-_/]vl[-_.]|llava|pixtral|gemma-3|gemma3|llama-4|llama4|gpt-4o|gpt-4\.1|gpt-5|claude-(3|4|5|sonnet|opus|haiku)|gemini|grok-(4|2-vision)|qwen[\d.]*-?vl|qwen2\.5-vl|qwen3-vl|internvl|phi-4-multimodal|kimi-vl|minicpm-v|molmo|nemotron.*vl|mistral-(small|medium)-3)/i;
 const NOT_CHAT = /embed|rerank|whisper|tts|audio|guard|image-gen|dall-e|flux|sdxl|diffusion|-live\b|native-audio/i;
 /** Cheap, fast models first: describing a picture doesn't need the biggest one. */
 const FAST_MODEL = /flash|mini|small|scout|lite|haiku/i;

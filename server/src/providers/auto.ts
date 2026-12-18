@@ -21,28 +21,30 @@ export type Tier = 'fast' | 'standard' | 'powerful';
 
 // ---------- the provider's models ----------
 
-const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string>; vision: string[] }>();
+const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]> }>();
 
 /** Model ids the provider lists, and which of them it marks as free (cached 10 minutes). */
-export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string>; vision: string[] }> {
+export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]> }> {
   const key = `${userId}\n${p.baseURL}`;
   const hit = listCache.get(key);
   if (hit && !refresh && Date.now() - hit.at < 10 * 60_000) return hit;
   const ids: string[] = [];
   const free: Record<string, string> = {};
   const vision: string[] = [];
+  const listed: Record<string, ModelInput[]> = {};
   for await (const m of (await p.client.models.list({ timeout: 15_000 } as any)) as any) {
     if (!m?.id) continue;
     const id = String(m.id);
     ids.push(id);
     // Listings that say what a model takes (OpenRouter: architecture.input_modalities).
-    const inputs = m.architecture?.input_modalities ?? m.input_modalities ?? m.modalities?.input;
-    if ((Array.isArray(inputs) && inputs.includes('image')) || m.capabilities?.vision === true) vision.push(id);
+    const own = listedInputs(m);
+    if (own) listed[id] = own;
+    if (own?.includes('image')) vision.push(id);
     const why = freeReason(p.baseURL, id, m);
     if (why) free[id] = why;
     if (ids.length >= 2000) break;
   }
-  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free, vision: [...new Set(vision)] };
+  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free, vision: [...new Set(vision)], inputs: listed };
   listCache.set(key, out);
   return out;
 }
@@ -50,6 +52,77 @@ export async function listModelInfo(userId: string, p: ResolvedProvider, refresh
 /** Model ids the provider lists (cached 10 minutes). */
 export async function listModels(userId: string, p: ResolvedProvider, refresh = false): Promise<string[]> {
   return (await listModelInfo(userId, p, refresh)).models;
+}
+
+// ---------- what a model can read ----------
+
+export type ModelInput = 'text' | 'image' | 'audio' | 'video' | 'file';
+const INPUT_ORDER: ModelInput[] = ['text', 'image', 'audio', 'video', 'file'];
+
+/** Model ids that take images, by name (used when the provider's listing doesn't say). */
+export const VISION_MODEL = /(vision|[-_/.]vl\b|[-_/]vl[-_.]|llava|pixtral|gemma-3|gemma3|gemma-4|llama-4|llama4|gpt-4o|gpt-4\.1|gpt-5|claude-(3|4|5|sonnet|opus|haiku)|gemini|grok-(4|2-vision)|qwen[\d.]*-?vl|qwen2\.5-vl|qwen3-vl|internvl|phi-4-multimodal|kimi-vl|minicpm-v|molmo|nemotron.*(vl|omni)|mistral-(small|medium)-3|omni)/i;
+const AUDIO_MODEL = /(audio|omni|whisper|voxtral|native-audio|-live\b|speech-to|asr\b|parakeet|canary-|gemini|gpt-4o-(audio|realtime|transcribe)|realtime)/i;
+const VIDEO_MODEL = /(video|omni|gemini|qwen2\.5-vl|qwen3-vl|cosmos-reason|nemotron.*vl)/i;
+/** Speech-to-text models take audio only. */
+const AUDIO_ONLY = /(whisper|parakeet|canary-|asr\b|-transcribe)/i;
+
+/** What the provider's own listing says a model reads, or null when it doesn't say. */
+function listedInputs(m: any): ModelInput[] | null {
+  const raw = m?.architecture?.input_modalities ?? m?.input_modalities ?? m?.modalities?.input;
+  if (Array.isArray(raw) && raw.length) {
+    const set = new Set(raw.map((x: any) => String(x).toLowerCase()).filter((x: string) => (INPUT_ORDER as string[]).includes(x)) as ModelInput[]);
+    if (set.size) return INPUT_ORDER.filter((k) => set.has(k));
+  }
+  if (m?.capabilities?.vision === true) return ['text', 'image'];
+  return null;
+}
+
+/** What a model reads: the listing's own answer, else a guess from its name. */
+export function modelInputs(model: string, listed?: ModelInput[] | null, textOnly = false): ModelInput[] {
+  let set = new Set<ModelInput>(listed ?? []);
+  if (!listed) {
+    if (!AUDIO_ONLY.test(model)) set.add('text');
+    if (VISION_MODEL.test(model)) set.add('image');
+    if (AUDIO_MODEL.test(model)) set.add('audio');
+    if (VIDEO_MODEL.test(model)) set.add('video');
+  }
+  // The provider refused images for it.
+  if (textOnly) set.delete('image');
+  if (!set.size) set = new Set(['text']);
+  return INPUT_ORDER.filter((k) => set.has(k));
+}
+
+/**
+ * Whether this provider's current model reads images: the provider must allow images, and the model
+ * must take them (the listing's own answer, else its name), and must not have refused one before.
+ * A wrong "no" only costs a call to the vision helper; a wrong "yes" would leave the Bot blind.
+ */
+export async function seesImages(userId: string, p: ResolvedProvider): Promise<boolean> {
+  if (!p.vision) return false;
+  let listed: ModelInput[] | null = null;
+  try { listed = (await listModelInfo(userId, p)).inputs?.[p.model] ?? null; } catch { /* can't list: go by the name */ }
+  return modelInputs(p.model, listed, await isTextOnly(p.baseURL, p.model)).includes('image');
+}
+
+/**
+ * What each model reads, for the model pickers. Only models that read more than text (or not text)
+ * are listed, to keep the payload small: a missing model reads text only.
+ */
+export async function inputLabels(baseURL: string, models: string[], listed: Record<string, ModelInput[]> = {}): Promise<Record<string, ModelInput[]>> {
+  const textOnly = new Set((await db.prepare('SELECT model FROM text_only_models WHERE base_url=?').all(baseURL) as { model: string }[]).map((r) => r.model));
+  const out: Record<string, ModelInput[]> = {};
+  for (const m of models) {
+    const ins = modelInputs(m, listed[m] ?? null, textOnly.has(m));
+    if (ins.length !== 1 || ins[0] !== 'text') out[m] = ins;
+  }
+  return out;
+}
+
+/** inputLabels from a raw /models listing (the Settings provider form). */
+export async function inputLabelsFromListing(baseURL: string, raw: any[]): Promise<Record<string, ModelInput[]>> {
+  const listed: Record<string, ModelInput[]> = {};
+  for (const m of raw) { const own = m?.id ? listedInputs(m) : null; if (own) listed[String(m.id)] = own; }
+  return inputLabels(baseURL, raw.filter((m) => m?.id).map((m) => String(m.id)), listed);
 }
 
 // ---------- free models ----------

@@ -4,13 +4,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
  * Text input with a dropdown of model ids. Unlike a <datalist>, opening it shows every model;
  * the list only narrows once the user types something new.
  */
-export function ModelCombo({ id, value, options, placeholder, onChange, free }: {
+export function ModelCombo({ id, value, options, placeholder, onChange, free, inputs }: {
   id: string;
   value: string;
   options: string[];
   placeholder?: string;
   /** Models that cost nothing (id -> why): shown with a "(free)" tag. */
   free?: Record<string, string>;
+  /** What each model reads (missing = text only): shown as small labels. */
+  inputs?: Record<string, string[]>;
   onChange: (v: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -90,11 +92,23 @@ export function ModelCombo({ id, value, options, placeholder, onChange, free }: 
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setActive(i)}
               onClick={() => pick(m)}
-            >{m}{free?.[m] && <FreeTag why={free[m]} />}</li>
+            >{m}{free?.[m] && <FreeTag why={free[m]} />}{inputs && <InputTags list={inputs[m]} />}</li>
           )) : <li className="model-combo__empty">No listed model matches. You can still use what you typed.</li>}
         </ul>
       )}
     </div>
+  );
+}
+
+const INPUT_LABEL: Record<string, string> = { text: 'Text', image: 'Image', audio: 'Audio', video: 'Video', file: 'File' };
+
+/** What a model can read, as small labels: Text · Image · Audio. `list` missing = text only. */
+export function InputTags({ list }: { list?: string[] }) {
+  const ins = list?.length ? list : ['text'];
+  return (
+    <span className="input-tags" title={`Reads ${ins.map((k) => (INPUT_LABEL[k] ?? k).toLowerCase()).join(', ')}`}>
+      {ins.map((k) => <span key={k} className={`input-tag is-${k}`}>{INPUT_LABEL[k] ?? k}</span>)}
+    </span>
   );
 }
 

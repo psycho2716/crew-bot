@@ -4,7 +4,7 @@ import { requireUser, type AuthVars } from '../lib/auth.js';
 import { PRESETS, presetById, type ApiStyle } from './presets.js';
 import { buildProvider, providerFor, checkBaseUrl, clearProvider, getProviderRow, saveProvider, storedKey, type ProviderInput } from './store.js';
 import { completeText } from './adapt.js';
-import { freeInListing, freeLabels, freeModels, getRouting, lastPick, listModels, setRouting, tierModels } from './auto.js';
+import { freeInListing, freeLabels, freeModels, getRouting, inputLabels, inputLabelsFromListing, lastPick, listModelInfo, setRouting, tierModels } from './auto.js';
 import { db } from '../db.js';
 
 /** Settings → AI provider. Mounted at /api/ai-provider. */
@@ -106,10 +106,13 @@ providerApi.get('/current-models', async (c) => {
   try { p = await providerFor(userId); } catch (e: any) { return c.json({ provider: null, defaultModel: null, models: [], free: {}, error: e?.message }); }
   const info = { provider: p.name, defaultModel: p.model };
   try {
-    const models = await listModels(userId, p, c.req.query('refresh') === '1');
-    return c.json({ ...info, models, free: await freeLabels(userId, p) });
+    const listing = await listModelInfo(userId, p, c.req.query('refresh') === '1');
+    const models = listing.models;
+    // What each model can read (text, image, audio…), for the labels in the pickers.
+    const inputs = await inputLabels(p.baseURL, [...new Set([...models, p.model])], listing.inputs ?? {});
+    return c.json({ ...info, models, free: await freeLabels(userId, p), inputs });
   } catch (e: any) {
-    return c.json({ ...info, models: [], free: await freeLabels(userId, p).catch(() => ({})), error: describeError(e) });
+    return c.json({ ...info, models: [], free: await freeLabels(userId, p).catch(() => ({})), inputs: await inputLabels(p.baseURL, [p.model]).catch(() => ({})), error: describeError(e) });
   }
 });
 
@@ -157,7 +160,7 @@ providerApi.post('/models', async (c) => {
       if (m?.id) raw.push(m);
       if (raw.length >= 2000) break;
     }
-    return c.json({ models: [...new Set(raw.map((m) => String(m.id)))].sort(), free: freeInListing(p.baseURL, raw) });
+    return c.json({ models: [...new Set(raw.map((m) => String(m.id)))].sort(), free: freeInListing(p.baseURL, raw), inputs: await inputLabelsFromListing(p.baseURL, raw) });
   } catch (e: any) {
     return c.json({ models: [], error: describeError(e) });
   }

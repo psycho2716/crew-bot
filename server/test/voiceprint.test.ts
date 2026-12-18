@@ -112,3 +112,27 @@ test('a restart closes automatic tasks left working, and leaves the model\'s own
   assert.equal(await state(auto), 'needs_input');
   assert.equal(await state('task_own'), 'working');
 });
+
+test('a reply to a Bot waiting on the user continues that task; private values never reach a title', async () => {
+  const { db, now } = await import('../src/db.ts');
+  const { createBot } = await import('../src/bots.ts');
+  const bot = await createBot('usr_vp', { name: 'Gina', label: 'Worker' });
+  const first = await autoTask.startAutoTask('usr_vp', bot.id, 'Grade the 16 submissions.');
+  await autoTask.settleAutoTask('usr_vp', bot.id, first, 'needs_input', 'Asked you a question');
+  const notReply = await autoTask.startAutoTask('usr_vp', bot.id, 'Summarise the meeting notes from Monday and send them to the team.');
+  assert.notEqual(notReply, first, 'a new request (or another Bot\'s) starts its own task');
+  await autoTask.dropAutoTask('usr_vp', bot.id, notReply);
+  assert.equal(autoTask.looksLikeReply('Yes'), true);
+  assert.equal(autoTask.looksLikeReply('[Answer to "Which class?"] IT2210'), true);
+  const again = await autoTask.startAutoTask('usr_vp', bot.id, 'Yes', { reply: true });
+  assert.equal(again, first, '"Yes" continues the task instead of starting a new one');
+  const row = await db.prepare('SELECT title, state FROM tasks WHERE id=?').get(first) as { title: string; state: string };
+  assert.equal(row.title, 'Grade the 16 submissions.');
+  assert.equal(row.state, 'working');
+  await autoTask.settleAutoTask('usr_vp', bot.id, first, 'done', 'Finished');
+  const fresh = await autoTask.startAutoTask('usr_vp', bot.id, 'email: [secret GOOGLE_USERNAME] password: [secret PASSWORD]', { reply: true });
+  assert.notEqual(fresh, first, 'a finished task is not reused');
+  const t = (await db.prepare('SELECT title FROM tasks WHERE id=?').get(fresh) as { title: string }).title;
+  assert.ok(!/secret/i.test(t), t);
+  void now;
+});

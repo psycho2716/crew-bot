@@ -21,6 +21,7 @@ import type { BackendState } from '../../lib/configApi';
 import { ImportSection } from './ImportSection';
 import { UsageSection } from './UsageSection';
 import { LoginsSection } from './LoginsSection';
+import { McpSection } from './McpSection';
 
 const SECTIONS: { id: AppSection; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -31,6 +32,7 @@ const SECTIONS: { id: AppSection; label: string }[] = [
   { id: 'permissions', label: 'Permissions' },
   { id: 'apps', label: 'Connected apps' },
   { id: 'logins', label: 'Website logins' },
+  { id: 'mcp', label: 'MCP servers' },
   { id: 'usage', label: 'Usage' },
   { id: 'import', label: 'Import from Grok Bot' },
   { id: 'account', label: 'Account' },
@@ -70,6 +72,7 @@ export function AppSettings() {
           {section === 'apps' && <AppsSection />}
           {section === 'import' && <ImportSection />}
           {section === 'logins' && <LoginsSection />}
+          {section === 'mcp' && <McpSection />}
           {section === 'usage' && <UsageSection />}
           {section === 'account' && <AccountSection />}
         </div>

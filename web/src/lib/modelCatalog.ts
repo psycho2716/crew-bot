@@ -1,7 +1,7 @@
 import { configApi } from './configApi';
 
 /** The account's provider, its default model and the models it lists, shared by every model picker. */
-export interface ModelCatalog { provider: string | null; defaultModel: string | null; models: string[]; free?: Record<string, string>; error?: string }
+export interface ModelCatalog { provider: string | null; defaultModel: string | null; models: string[]; free?: Record<string, string>; /** What each model reads; missing = text only. */ inputs?: Record<string, string[]>; error?: string }
 
 let cache: Promise<ModelCatalog> | null = null;
 let latest = 0;

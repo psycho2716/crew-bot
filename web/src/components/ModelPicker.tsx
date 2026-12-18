@@ -3,7 +3,7 @@ import type { Bot } from '@shared/types';
 import { configApi, type AutoModels } from '../lib/configApi';
 import { loadModelCatalog, subscribeModelCatalog, type ModelCatalog } from '../lib/modelCatalog';
 import { useConfigUI } from '../configStore';
-import { FreeTag } from './config/ModelCombo';
+import { FreeTag, InputTags } from './config/ModelCombo';
 
 /** Short label for a model id: "anthropic/claude-sonnet-5.5" -> "claude-sonnet-5.5". */
 const short = (m: string) => m.split('/').pop() || m;
@@ -61,6 +61,8 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
   const exact = typed && (cat?.models ?? []).includes(typed);
   const free = cat?.free ?? {};
   const tag = (m: string | null | undefined) => (m && free[m] ? <FreeTag why={free[m]} /> : null);
+  /** What the model can read (text, image, audio…), once the catalog has loaded. */
+  const reads = (m: string | null | undefined) => (m && cat && !cat.error ? <InputTags list={cat.inputs?.[m]} /> : null);
   const chipTitle = isAuto ? 'Model: Auto (chosen for each request)' : current ? `Model: ${current}${bot.model ? '' : ' (default)'}` : 'Choose a model';
 
   return (
@@ -113,7 +115,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
                   {auto && !auto.error && (
                     <span className="model-pop__tiers">
                       {(['fast', 'standard', 'powerful'] as const).map((t) => (
-                        <span key={t} className={`model-pop__tier${isAuto && auto.last?.tier === t ? ' is-last' : ''}`} title={auto.models[t]}><b>{TIER_LABEL[t]}</b> {short(auto.models[t])}{tag(auto.models[t])}</span>
+                        <span key={t} className={`model-pop__tier${isAuto && auto.last?.tier === t ? ' is-last' : ''}`} title={auto.models[t]}><b>{TIER_LABEL[t]}</b> {short(auto.models[t])}{tag(auto.models[t])}{reads(auto.models[t])}</span>
                       ))}
                     </span>
                   )}
@@ -122,7 +124,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
             )}
             <button type="button" role="option" aria-selected={!bot.model} className={`model-pop__item${!bot.model ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(null)}>
               <span>Account default</span>
-              <span className="model-pop__hint">{cat?.defaultModel ?? '…'}{tag(cat?.defaultModel)}</span>
+              <span className="model-pop__hint">{cat?.defaultModel ?? '…'}{tag(cat?.defaultModel)}{reads(cat?.defaultModel)}</span>
             </button>
             {typed && !exact && (
               <button type="button" role="option" aria-selected={false} className="model-pop__item" disabled={saving} onClick={() => pick(typed)}>
@@ -132,6 +134,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
             {matches.filter((m) => m !== AUTO).map((m) => (
               <button key={m} type="button" role="option" aria-selected={bot.model === m} className={`model-pop__item${bot.model === m ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(m)}>
                 <span>{m}{tag(m)}</span>
+                {reads(m)}
               </button>
             ))}
             {!cat && <div className="model-pop__note">Loading models…</div>}

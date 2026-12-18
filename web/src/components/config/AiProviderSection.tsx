@@ -19,6 +19,7 @@ export function AiProviderSection() {
   const [editingKey, setEditingKey] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [freeMap, setFreeMap] = useState<Record<string, string>>({});
+  const [inputMap, setInputMap] = useState<Record<string, string[]>>({});
   const [modelsNote, setModelsNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<'save' | 'test' | 'models' | null>(null);
   const [test, setTest] = useState<TestResult>(null);
@@ -89,6 +90,7 @@ export function AiProviderSection() {
       const r = await configApi.aiModels(draft());
       setModels(r.models);
       setFreeMap(r.free ?? {});
+      setInputMap(r.inputs ?? {});
       setModelsNote(r.error ? `Couldn’t list models: ${r.error}` : r.models.length ? `${r.models.length} models available. Open the box to browse, or type to search.` : 'The provider didn’t list any models. Type the model name instead.');
     } catch (e) {
       setModelsNote((e as Error).message);
@@ -180,7 +182,7 @@ export function AiProviderSection() {
 
         <Field label="Model" htmlFor="ai-model" hint={modelsNote ?? 'The exact model id from your provider, for example anthropic/claude-sonnet-5.5 on OpenRouter.'}>
           <div className="provider-model">
-            <ModelCombo id="ai-model" value={model} options={models} free={freeMap} placeholder={presetInfo?.model || 'model-id'} onChange={(v) => { setModel(v); setTest(null); }} />
+            <ModelCombo id="ai-model" value={model} options={models} free={freeMap} inputs={models.length ? inputMap : undefined} placeholder={presetInfo?.model || 'model-id'} onChange={(v) => { setModel(v); setTest(null); }} />
             <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy !== null || !baseURL.trim()} onClick={loadModels}>{busy === 'models' ? 'Loading…' : 'List models'}</button>
           </div>
         </Field>

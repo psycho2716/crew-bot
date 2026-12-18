@@ -71,7 +71,7 @@
 .bot-card__skill { font-size: 12px; line-height: 16px; padding: 3px 8px; border-radius: 999px; background: var(--color-bg-secondary-hover); color: var(--color-text-secondary); }
 
 /* ---------- key card: a Bot asks for API keys / tokens; values go straight to the vault ---------- */
-.secret-card { width: 460px; }
+.secret-card { width: 560px; box-shadow: var(--color-border-tertiary) 0 0 0 1px inset; }
 .secret-card__badge { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex: none; background: var(--color-bg-secondary, rgba(127,127,127,0.12)); color: var(--color-text-secondary); }
 .secret-card .card__sub { white-space: normal; }
 .secret-card__form { display: flex; flex-direction: column; gap: 10px; padding: 10px 16px 0; }
@@ -80,11 +80,14 @@
 .secret-card__optional { font-weight: 400; color: var(--color-text-tertiary); }
 .secret-card__name { margin-left: auto; font-size: 12px; color: var(--color-text-tertiary); }
 .secret-card__input { position: relative; display: flex; }
-.secret-card__input .text-input { flex: 1 1 auto; min-width: 0; padding-right: 56px; font-family: var(--font-mono, ui-monospace, monospace); }
+.secret-card__input .text-input { flex: 1 1 auto; min-width: 0; font-family: var(--font-mono, ui-monospace, monospace); }
+.secret-card__input .text-input[type="password"] { padding-right: 56px; }
+.secret-card__input:has(.secret-card__peek) .text-input { padding-right: 56px; }
 .secret-card__peek { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: none; padding: 4px 6px; font-size: 12px; color: var(--color-text-tertiary); cursor: pointer; }
 .secret-card__peek:hover { color: var(--color-ink); }
 .secret-card__share { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-secondary); }
 .secret-card__note { font-size: 12px; line-height: 17px; color: var(--color-text-tertiary); }
 .secret-card__note a { color: inherit; text-decoration: underline; }
-.secret-card .card__actions { padding: 4px 0 16px; }
+.secret-card .card__actions { padding: 4px 0 16px; justify-content: flex-end; }
+.secret-card .card__actions .btn { flex: 0 0 auto; min-width: 96px; }
 @media (max-width: 560px) { .secret-card { width: 100%; } }

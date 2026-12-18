@@ -3,6 +3,7 @@ import { ApiError } from './api';
 import type { ImportBot, ImportResult, SetupItem } from '@shared/importer';
 import type { SecretInfo } from '@shared/vault';
 import type { SiteLogin, LoginInput } from '@shared/logins';
+import type { McpServerInfo, McpServerInput } from '@shared/mcp';
 import type { UsageRow } from '@shared/usage';
 import type { TelegramState } from '@shared/telegram';
 export type { TelegramState };
@@ -57,6 +58,9 @@ export interface ProviderState {
 /** `apiKey` left out means "keep the saved key". */
 export type ProviderDraft = ProviderSettings & { apiKey?: string };
 
+/** What each model can read (text, image, audio, video, file). A model not listed reads text only. */
+export type InputMap = Record<string, string[]>;
+
 export interface GeminiState { configured: boolean; source: 'account' | 'server' | null; keyHint: string; model: string; verifiedAt: number | null; models: string[]; voices: string[] }
 
 export interface BackendState {
@@ -100,8 +104,8 @@ export const configApi = {
   testAiProvider: (p: ProviderDraft) => req<{ ok: boolean; ms?: number; reply?: string; error?: string }>('POST', '/ai-provider/test', p),
   autoModels: (botId?: string) => req<AutoModels>('GET', `/ai-provider/auto${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`),
   setAutoModels: (r: { fast?: string; powerful?: string; standard?: string; freeOnly?: boolean; freeList?: string[] | null }) => req<{ ok: boolean }>('PUT', '/ai-provider/auto', r),
-  currentModels: (refresh = false) => req<{ provider: string | null; defaultModel: string | null; models: string[]; free?: FreeMap; error?: string }>('GET', `/ai-provider/current-models${refresh ? '?refresh=1' : ''}`),
-  aiModels: (p: ProviderDraft) => req<{ models: string[]; free?: FreeMap; error?: string }>('POST', '/ai-provider/models', p),
+  currentModels: (refresh = false) => req<{ provider: string | null; defaultModel: string | null; models: string[]; free?: FreeMap; inputs?: InputMap; error?: string }>('GET', `/ai-provider/current-models${refresh ? '?refresh=1' : ''}`),
+  aiModels: (p: ProviderDraft) => req<{ models: string[]; free?: FreeMap; inputs?: InputMap; error?: string }>('POST', '/ai-provider/models', p),
 
   settings: (botId: string) => req<BotSettingsBundle>('GET', `/bots/${botId}/settings`),
   updateBot: (botId: string, p: BotPatch) => req<{ bot: Bot }>('PATCH', `/bots/${botId}`, p),
@@ -121,6 +125,11 @@ export const configApi = {
 
   tasks: () => req<{ tasks: Task[] }>('GET', '/tasks'),
   botTasks: (botId: string) => req<{ tasks: Task[] }>('GET', `/bots/${botId}/tasks`),
+  updateTask: (id: string, p: { title?: string; state?: Task['state'] }) => req<{ ok: true }>('PATCH', `/tasks/${id}`, p),
+  deleteTask: (id: string) => req<{ ok: true }>('DELETE', `/tasks/${id}`),
+  continueTask: (id: string, text?: string) => req<{ ok: true }>('POST', `/tasks/${id}/continue`, { text }),
+  stopTask: (id: string) => req<{ ok: true }>('POST', `/tasks/${id}/stop`),
+  bulkTasks: (ids: string[], action: 'done' | 'delete') => req<{ ok: true }>('POST', '/tasks/bulk', { ids, action }),
 
   files: (botId: string, path = '', wake = false) => req<LibraryListing>('GET', `/bots/${botId}/files?path=${encodeURIComponent(path)}${wake ? '&wake=1' : ''}`),
   downloadFile: (botId: string, path: string) => req<{ url: string }>('POST', `/bots/${botId}/files/download`, { path }),
@@ -149,6 +158,11 @@ export const configApi = {
   createLogin: (l: LoginInput) => req<{ login: SiteLogin }>('POST', '/logins', l),
   updateLogin: (id: string, l: LoginInput) => req<{ login: SiteLogin }>('PATCH', `/logins/${id}`, l),
   deleteLogin: (id: string) => req<{ ok: boolean }>('DELETE', `/logins/${id}`),
+  mcpServers: () => req<{ servers: McpServerInfo[] }>('GET', '/mcp-servers'),
+  createMcpServer: (s: McpServerInput) => req<{ server: McpServerInfo }>('POST', '/mcp-servers', s),
+  updateMcpServer: (id: string, s: McpServerInput) => req<{ server: McpServerInfo }>('PATCH', `/mcp-servers/${id}`, s),
+  deleteMcpServer: (id: string) => req<{ ok: boolean }>('DELETE', `/mcp-servers/${id}`),
+  testMcpServer: (id: string) => req<{ ok: boolean; tools?: { name: string; description: string }[]; error?: string; server?: McpServerInfo }>('POST', `/mcp-servers/${id}/test`),
   usage: (weeks = 12) => req<{ rows: UsageRow[] }>('GET', `/usage?weeks=${weeks}&tzOffset=${new Date().getTimezoneOffset()}`),
   updateProfile: (p: Partial<Pick<User, 'name' | 'nickname' | 'role' | 'timezone' | 'about' | 'avatarUrl'>>) => req<{ user: User }>('PATCH', '/me', p),
 };

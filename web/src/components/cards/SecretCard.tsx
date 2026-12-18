@@ -5,6 +5,14 @@ import { Icon } from '../Icon';
 
 type SecretBody = Extract<CardBody, { card: 'secret' }>;
 
+/** Plain details (an account email, username, org or project id, region, URL) show as typed; keys, tokens and passwords are hidden. */
+const PLAIN_FIELD = /e-?mail|user ?name|login|account( ?id)?|org(ani[sz]ation)?( ?id)?|workspace|team( ?id)?|project( ?id)?|client ?id|app ?id|region|zone|url|endpoint|host|domain|base ?url/i;
+const SECRET_FIELD = /secret|pass(word|wd|code|phrase)?|key|token|pin\b|private|auth/i;
+const isPlainField = (f: { name: string; label: string }) => {
+  const s = `${f.label} ${f.name.replace(/_/g, ' ')}`;
+  return PLAIN_FIELD.test(s) && !SECRET_FIELD.test(s);
+};
+
 /**
  * A Bot asks for keys (API keys, tokens, passwords). What the user types here is sent once, straight to
  * the encrypted key vault: it is never put in the chat, the app's store or the Bot's context. The Bot
@@ -53,6 +61,7 @@ export function SecretCard({ row, body }: { row: Row; body: SecretBody }) {
         >
           {body.fields.map((f) => {
             const id = `secret-${row.botId}-${row.seq}-${f.name}`;
+            const plain = isPlainField(f);
             return (
               <label key={f.name} className="secret-card__field" htmlFor={id}>
                 <span className="secret-card__label">
@@ -63,8 +72,8 @@ export function SecretCard({ row, body }: { row: Row; body: SecretBody }) {
                   <input
                     id={id}
                     className="text-input"
-                    type={shown[f.name] ? 'text' : 'password'}
-                    autoComplete="new-password"
+                    type={plain || shown[f.name] ? (plain && /e-?mail/i.test(`${f.label} ${f.name}`) ? 'email' : 'text') : 'password'}
+                    autoComplete={plain ? 'off' : 'new-password'}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -75,14 +84,14 @@ export function SecretCard({ row, body }: { row: Row; body: SecretBody }) {
                     disabled={!!busy}
                     onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}
                   />
-                  <button
+                  {!plain && <button
                     type="button"
                     className="secret-card__peek"
                     aria-label={shown[f.name] ? 'Hide' : 'Show'}
                     onClick={() => setShown((s) => ({ ...s, [f.name]: !s[f.name] }))}
                   >
                     {shown[f.name] ? 'Hide' : 'Show'}
-                  </button>
+                  </button>}
                 </span>
               </label>
             );
@@ -94,9 +103,9 @@ export function SecretCard({ row, body }: { row: Row; body: SecretBody }) {
           </label>
 
           <div className="secret-card__note">
-            Saved encrypted in your keys (Settings). The Bot never sees the value: it uses it as ${body.fields[0]?.name} on its computer.
+            Saved encrypted with your keys in Settings. The Bot never sees {body.fields.length > 1 ? 'them' : 'it'}: it uses {body.fields.map((f) => `$${f.name}`).join(' and ')} on its computer.
             {body.helpUrl && (
-              <> <a href={body.helpUrl} target="_blank" rel="noopener noreferrer">Where to get it</a></>
+              <> <a href={body.helpUrl} target="_blank" rel="noopener noreferrer">Where to get {body.fields.length > 1 ? 'these keys' : 'this key'}</a></>
             )}
           </div>
 

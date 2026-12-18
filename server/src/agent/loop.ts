@@ -1,3 +1,4 @@
+import { loginPromptLines } from '../logins.js';
 import { db, now } from '../db.js';
 import { isWaiting, noteBotMessage, waitingNote } from './handoffs.js';
 import { newId, sha256 } from '../lib/ids.js';
@@ -11,7 +12,7 @@ import { systemPrompt, telegramPromptStatus } from './prompt.js';
 import { guardTelegramTool, stripTelegramFromComposioOutput } from './telegram-guard.js';
 import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
-import { AUTO_MODEL, escalate, escalateAfterFailure, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput } from '../providers/auto.js';
+import { AUTO_MODEL, escalate, escalateAfterFailure, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput, seesImages } from '../providers/auto.js';
 import { recordUsage } from '../usage.js';
 import { activityFor, policyFor, resetLoadedTools, runComposioTool, similarToolNames, toolMap, toolsForTurn, type ToolCtx, type ToolResult } from './tools.js';
 import { announcesAction, extractTextToolCalls, isFailure, isFeedback, isSilenceNote, mayBeSilenceNote, parseArgs, visibleText } from './recovery.js';
@@ -19,7 +20,7 @@ import { listSkills, matchingSkills, recentUserText } from './skills.js';
 import { childHelper, helperKindLabel, helperTitle, mirrorCardToParent, resourceBotId, setHelperStatus, settleHelper } from './subagents.js';
 import { beginRoomTurn, botsSpeakingIn, endRoomTurn, mirrorAssistant, relayRoomLive } from './rooms.js';
 import { providerFor, type ResolvedProvider } from '../providers/store.js';
-import { dropAutoTask, isWorkBatch, settleAutoTask, startAutoTask } from './auto-task.js';
+import { dropAutoTask, isWorkBatch, settleAutoTask, startAutoTask, looksLikeReply } from './auto-task.js';
 import { speakerGated, speakerNote, type SpeakerCheck } from '../voiceprint.js';
 import { streamChat, tagOutput, toChatMessages, toChatTools, toResponsesInput } from '../providers/adapt.js';
 
@@ -285,6 +286,13 @@ async function runTurn(botId: string, trigger: Trigger) {
         const waiting = await waitingNote(botId, async (id) => (await getBotRow(id))?.name ?? null, (id) => isBotBusy(id) || getLive(id).isRunning);
         if (waiting) check.note(waiting);
       }
+      // "Use the saved login": list them and say how, right next to the request.
+      if (trigger.type === 'user' && SAVED_LOGIN_REQUEST.test(text)) {
+        const saved = await loginPromptLines(userId, botId);
+        check.note(saved
+          ? `The user says to use their saved login. Saved website logins:\n${saved}\nSign in with fill_saved_login on the site's sign-in page (for "Sign in with Google", click it and use the google.com login there). Don't ask them for any username, email or password.`
+          : 'The user says to use a saved login, but none is saved yet. Tell them to add it in Settings → Website logins; don\'t ask for the password in the chat.');
+      }
       if (trigger.type === 'user' && isFeedback(text)) check.note('The user just gave a correction or a standing rule. Apply it now, and save it so it sticks next time: remember for a preference or fact, save_skill to update how you do a task.');
     }
 
@@ -336,7 +344,7 @@ async function runTurn(botId: string, trigger: Trigger) {
       }
       await appendHistory(botId, result.output);
       // Tools that return pictures need to know whether this model can see them.
-      ctx.vision = provider.vision;
+      ctx.vision = await seesImages(userId, provider).catch(() => provider.vision);
       const calls = result.output.filter((o: any) => o.type === 'function_call');
       if (!calls.length) {
         // The model stopped. Accept a real answer; give one more chance to an empty reply or one that
@@ -368,7 +376,7 @@ async function runTurn(botId: string, trigger: Trigger) {
         if (autoTaskId) await dropAutoTask(userId, botId, autoTaskId);
         autoTaskId = undefined;
       } else if (tracksWork && !autoTaskId && !modelTracksTasks && isWorkBatch(names)) {
-        autoTaskId = await startAutoTask(userId, botId, workRequest).catch((e) => { console.warn('[tasks] auto task failed', e?.message ?? e); return undefined; });
+        autoTaskId = await startAutoTask(userId, botId, workRequest, { reply: trigger.type === 'user' && looksLikeReply(workRequest) }).catch((e) => { console.warn('[tasks] auto task failed', e?.message ?? e); return undefined; });
       }
       st.autoTaskId = autoTaskId;
       st.modelTracksTasks = modelTracksTasks;
@@ -413,6 +421,9 @@ async function runTurn(botId: string, trigger: Trigger) {
 }
 
 /** Harmless tools an unrecognised voice may still trigger without approval. */
+/** The user pointing the Bot at their saved logins ("use the saved login", "it's in my saved logins"). */
+const SAVED_LOGIN_REQUEST = /\b(saved|stored|my)\s+(website\s+)?(logins?|credentials?|passwords?|accounts?)\b|\bwebsite logins\b/i;
+
 const SPEAKER_GATE_FREE = new Set(['ask_user', 'request_secret', 'load_tools', 'react', 'stay_silent', 'use_skill', 'COMPOSIO_SEARCH_TOOLS', 'COMPOSIO_GET_TOOL_SCHEMAS']);
 
 /** Run function calls in order. Returns true if the turn paused for approval. */

@@ -21,6 +21,7 @@ export function taskTitle(request: string): string {
   const text = request
     .replace(/^\s*(\[[^\]]*\]\s*)+/g, '') // leading notes like "[Voice call: …]" or "[Replying to …]"
     .split('\n').filter((l) => !l.trim().startsWith('>')).join('\n') // quoted reply lines
+    .replace(/\[secret [A-Z0-9_]+\]/g, '(private)')
     .replace(/\s+/g, ' ')
     .trim();
   if (!text) return 'Task';
@@ -37,9 +38,25 @@ export async function closeInterruptedAutoTasks(): Promise<number> {
   return Number((r as { changes?: number })?.changes ?? 0);
 }
 
-export async function startAutoTask(userId: string, botId: string, request: string): Promise<string> {
-  const id = newId(AUTO_TASK_PREFIX);
+/** A reply to a Bot that is waiting on the user continues that task instead of starting a new one. */
+const CONTINUE_WITHIN_MS = 6 * 60 * 60_000;
+
+/** A reply to the Bot's question or card, rather than a new request: short, an answer note, or a saved-keys note. */
+export function looksLikeReply(text: string): boolean {
+  const t = text.trim();
+  return /^\[(Answer to|The user saved|The user skipped)/.test(t) || t.length <= 80;
+}
+
+export async function startAutoTask(userId: string, botId: string, request: string, opts: { reply?: boolean } = {}): Promise<string> {
   const t = now();
+  const waiting = !opts.reply ? undefined : await db.prepare("SELECT id FROM tasks WHERE bot_id=? AND state='needs_input' AND id LIKE ? AND updated_at>? ORDER BY updated_at DESC LIMIT 1")
+    .get(botId, `${AUTO_TASK_PREFIX}%`, t - CONTINUE_WITHIN_MS) as { id: string } | undefined;
+  if (waiting) {
+    await db.prepare("UPDATE tasks SET state='working', note='', updated_at=? WHERE id=?").run(t, waiting.id);
+    hub.emit(userId, { type: 'tasks', botId });
+    return waiting.id;
+  }
+  const id = newId(AUTO_TASK_PREFIX);
   await db.prepare("INSERT INTO tasks(id,bot_id,title,state,created_at,updated_at) VALUES (?,?,?,'working',?,?)").run(id, botId, taskTitle(request), t, t);
   hub.emit(userId, { type: 'tasks', botId });
   return id;
