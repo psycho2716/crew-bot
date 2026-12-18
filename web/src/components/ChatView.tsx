@@ -11,6 +11,7 @@ import { Icon } from './Icon';
 import { Menu } from './Menu';
 import { Transcript } from './Transcript';
 import { VoiceCallBar } from './VoiceCallBar';
+import { ShareBotModal } from './modals/ShareBotModal';
 
 export function ChatView() {
   const bot = useSelectedBot();
@@ -30,6 +31,7 @@ export function ChatView() {
   );
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [thread, setThread] = useState<{ id: string; name: string } | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const rows = useMemo(() => sortedRows(transcript), [transcript]);
@@ -112,10 +114,11 @@ export function ChatView() {
         </span>
         <div className="chat__header-right">
           {detailsBtn}
-          {!thread && !phone && <button type="button" className="share-btn" onClick={() => flash('Sharing isn’t available yet')}>Share</button>}
+          {!thread && !phone && bot.kind !== 'room' && !isHelperBot(bot) && <button type="button" className="share-btn" onClick={() => setSharing(true)}>Share</button>}
         </div>
       </header>
       {toast && <div className="toast" role="status">{toast}</div>}
+      {sharing && <ShareBotModal botId={bot.id} botName={displayName(bot)} onClose={() => setSharing(false)} />}
     </main>
   );
 }

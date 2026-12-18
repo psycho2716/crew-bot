@@ -4,6 +4,16 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** What a Bot share link shows before the Bot is added. */
+export interface SharedBotPreview {
+  name: string;
+  label: string;
+  description: string;
+  avatarShape: string;
+  avatarColor: string;
+  skills: { name: string; description: string }[];
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
@@ -65,6 +75,11 @@ export const api = {
   teachCancel: (botId: string) => req<TeachStatus>('POST', `/bots/${botId}/teach/cancel`),
   interrupt: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/interrupt`),
   fresh: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/fresh`),
+  shareLink: (id: string) => req<{ url: string | null }>('GET', `/bots/${id}/share`),
+  shareBot: (id: string) => req<{ url: string }>('POST', `/bots/${id}/share`),
+  unshareBot: (id: string) => req<{ ok: true }>('DELETE', `/bots/${id}/share`),
+  sharedBot: (token: string) => req<{ bot: SharedBotPreview }>('GET', `/shared-bots/${encodeURIComponent(token)}`),
+  addSharedBot: (token: string) => req<{ botId: string }>('POST', `/shared-bots/${encodeURIComponent(token)}/add`),
 
   approve: (approvalId: string, decision: 'allow' | 'always' | 'deny') => req<{ ok: true }>('POST', `/approvals/${approvalId}`, { decision }),
   answer: (id: string, seq: number, answer: string) => req<{ ok: true }>('POST', `/bots/${id}/cards/${seq}/answer`, { answer }),

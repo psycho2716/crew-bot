@@ -216,3 +216,18 @@ button.file-chip { font-family: inherit; border: 0; cursor: pointer; text-align:
 .desktop-approve__note { font-size: 13px; color: var(--color-text-secondary); }
 
 .signin__logo { display: block; width: 84px; height: 84px; }
+
+/* Sharing a Bot */
+.share-bot { width: 460px; max-width: calc(100% - 32px); }
+.share-bot__body { display: flex; flex-direction: column; gap: 10px; padding: 16px; font-size: 14px; line-height: 20px; }
+.share-bot__body p { margin: 0; }
+.share-bot__list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: var(--color-text-secondary); }
+.share-bot__link { display: flex; gap: 8px; }
+.share-bot__link input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--color-border-primary); background: var(--color-bg-tertiary); color: var(--color-ink); font-size: 13px; }
+.share-bot__note { font-size: 13px; color: var(--color-text-secondary); }
+.share-bot__card { display: flex; gap: 14px; align-items: flex-start; }
+.share-bot__name { font-size: 16px; font-weight: 600; }
+.share-bot__label { font-size: 13px; color: var(--color-text-secondary); }
+.share-bot__desc { margin-top: 6px !important; }
+.share-bot__skills { margin-top: 6px !important; font-size: 13px; color: var(--color-text-secondary); }
+.signin__shared { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--color-bg-tertiary); font-size: 13px; line-height: 18px; text-align: center; }

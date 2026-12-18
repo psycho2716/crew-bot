@@ -6,6 +6,7 @@ import { env } from './env.js';
 import { screenTicketUrl } from './vnc.js';
 import { newId } from './lib/ids.js';
 import { hub } from './lib/hub.js';
+import { addSharedBot, shareBot, sharedBotPreview, shareToken, unshareBot } from './share.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, userFromRequest, createWsTicket, type AuthVars } from './lib/auth.js';
 import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
 import { isEmoji, toggleUserReaction } from './reactions.js';
@@ -140,6 +141,8 @@ api.post('/auth/logout', async (c) => { await destroySession(c); return c.json({
 api.use('/*', async (c, next) => {
   // c.req.path is the full path (/api/...) even inside this mounted router.
   if (c.req.path.startsWith('/api/auth/') || c.req.path.startsWith('/api/apps/callback') || c.req.path === '/api/health') return next();
+  // A share link's preview is readable before signing in; adding the Bot needs an account.
+  if (c.req.method === 'GET' && /^\/api\/shared-bots\/[^/]+$/.test(c.req.path)) return next();
   return requireUser(c, next);
 });
 
@@ -180,6 +183,33 @@ const ownBot = async (userId: string, id: string) => {
   const b = await getBotRow(id);
   return b && b.user_id === userId ? b : null;
 };
+
+// ---------- sharing a Bot ----------
+
+/** A share link opens the web app at /share/<token>. */
+const shareUrl = (t: string | null) => (t ? `${env.appUrl}/share/${t}` : null);
+
+api.get('/bots/:id/share', async (c) => c.json({ url: shareUrl(await shareToken(c.get('user').id, c.req.param('id'))) }));
+
+api.post('/bots/:id/share', async (c) => {
+  const t = await shareBot(c.get('user').id, c.req.param('id'));
+  return t ? c.json({ url: shareUrl(t) }) : c.json({ error: 'This Bot can’t be shared' }, 404);
+});
+
+api.delete('/bots/:id/share', async (c) => {
+  await unshareBot(c.get('user').id, c.req.param('id'));
+  return c.json({ ok: true });
+});
+
+api.get('/shared-bots/:token', async (c) => {
+  const bot = await sharedBotPreview(c.req.param('token'));
+  return bot ? c.json({ bot }) : c.json({ error: 'This share link no longer works' }, 404);
+});
+
+api.post('/shared-bots/:token/add', async (c) => {
+  const r = await addSharedBot(c.get('user').id, c.req.param('token'));
+  return r.ok ? c.json({ botId: r.botId }) : c.json({ error: r.error }, r.status);
+});
 
 api.get('/bots', async (c) => c.json({ bots: await listBots(c.get('user').id), live: await allLive(c.get('user').id) }));
 

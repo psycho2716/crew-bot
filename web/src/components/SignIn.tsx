@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { completeRedirect, sendEmailCode, signInWithGoogle, verifyEmailCode } from '../lib/supabase';
 import { desktop } from '../lib/desktop';
 import { useStore } from '../store';
+import { pendingSharedBot } from '../lib/shareLink';
 
 export function SignIn() {
   const devLogin = useStore((s) => s.devLogin);
@@ -59,6 +60,7 @@ export function SignIn() {
         </div>
         <h1 className="signin__title">Crewbot</h1>
         <p className="signin__sub">AI teammates with their own computers. Hand them a task and they get it done.</p>
+        {pendingSharedBot() && <p className="signin__shared">Someone shared a Bot with you. Sign in to add it to your Bots.</p>}
         {supabase ? (
           <>
             <button type="button" className="btn btn--primary signin__google" disabled={busy} onClick={() => run(async () => {
