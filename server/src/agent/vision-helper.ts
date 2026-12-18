@@ -4,7 +4,7 @@
 // vision models, the server's default (xAI Grok), then Gemini through the user's or server's Gemini key.
 // With "free models only" on, only free vision models are tried.
 import { buildProvider, providerFor, serverDefault, type ResolvedProvider } from '../providers/store.js';
-import { VISION_MODEL, getRouting, isImageError, isTextOnly, listModelInfo, markTextOnly } from '../providers/auto.js';
+import { VISION_MODEL, freeWhy, getRouting, isImageError, isTextOnly, listModelInfo, markTextOnly, spendLimitsOn } from '../providers/auto.js';
 import { geminiConfig } from '../gemini.js';
 import { recordUsage } from '../usage.js';
 
@@ -35,8 +35,11 @@ type Reader = (p: ResolvedProvider, dataUrl: string, ask: string, meter: { userI
 export async function visionCandidates(userId: string): Promise<VisionCandidate[]> {
   const out: VisionCandidate[] = [];
   const seen = new Set<string>();
+  const limited = await spendLimitsOn(userId).catch(() => false);
   const add = async (p: ResolvedProvider | null, via: string) => {
     if (!p || !p.vision) return;
+    // With spending limits on, reading pictures uses free models only.
+    if (limited && !(await freeWhy(userId, p).catch(() => null))) return;
     const k = `${p.baseURL}\n${p.model}`;
     if (seen.has(k) || (await isTextOnly(p.baseURL, p.model))) return;
     seen.add(k);

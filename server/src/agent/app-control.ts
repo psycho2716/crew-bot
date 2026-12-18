@@ -3,7 +3,7 @@ import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { getBotRow, listRoutines } from '../store.js';
 import { getRouting, setRouting, tierModels } from '../providers/auto.js';
-import { getProviderRow, providerFor, saveProvider } from '../providers/store.js';
+import { getProviderRow, providerFor, saveProvider, splitModelRef } from '../providers/store.js';
 import { appPermissionFor, isAppPermission, savedToolkitSlugs, setAppPermission } from '../app-permissions.js';
 import { getCheckins } from '../proactive.js';
 import { computerState } from '../computer.js';
@@ -238,6 +238,7 @@ export async function runAppControl(args: any, ctx: { userId: string; botId: str
       const model = String(a.model ?? '').trim().slice(0, 200);
       if (!row) return fail('No AI provider is saved; the user sets one up in Settings → AI provider.');
       if (!model) return fail('Give model.');
+      if (splitModelRef(model).slug) return fail('The default model must be on the main provider. Models on other providers ("name::model") go in the Auto tiers or a Bot\'s own model.');
       await saveProvider(userId, { preset: row.preset, baseURL: row.base_url, api: row.api === 'responses' ? 'responses' : 'chat', model, vision: !!row.vision });
       return ok({ default_model: model }, `Default model → ${model}`);
     }

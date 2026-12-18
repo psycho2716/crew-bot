@@ -15,13 +15,14 @@ export type UsageKind = 'chat' | 'background' | 'tool';
 
 const userOfBot = async (botId: string) => (await db.prepare('SELECT user_id FROM bots WHERE id=?').get(botId) as any)?.user_id as string | undefined;
 
-export async function recordUsage(e: { userId?: string; botId?: string; kind: UsageKind; provider?: string; model?: string; inputTokens?: number; outputTokens?: number }) {
+export async function recordUsage(e: { userId?: string; botId?: string; kind: UsageKind; provider?: string; model?: string; inputTokens?: number; outputTokens?: number; costUsd?: number }) {
   try {
     const userId = e.userId ?? (e.botId ? (await userOfBot(e.botId)) : undefined);
     if (!userId) return;
     const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
-    await db.prepare('INSERT INTO usage_events(user_id,bot_id,kind,provider,model,input_tokens,output_tokens,created_at) VALUES (?,?,?,?,?,?,?,?)')
-            .run(userId, e.botId ?? null, e.kind, String(e.provider ?? '').slice(0, 60), String(e.model ?? '').slice(0, 120), n(e.inputTokens), n(e.outputTokens), now());
+    const cost = Number.isFinite(Number(e.costUsd)) && Number(e.costUsd) > 0 ? Number(e.costUsd) : 0;
+    await db.prepare('INSERT INTO usage_events(user_id,bot_id,kind,provider,model,input_tokens,output_tokens,cost_usd,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+            .run(userId, e.botId ?? null, e.kind, String(e.provider ?? '').slice(0, 60), String(e.model ?? '').slice(0, 120), n(e.inputTokens), n(e.outputTokens), cost, now());
   } catch (err) {
     // Usage is bookkeeping; never fail a Bot's turn over it.
     console.warn('[usage] record failed', (err as Error).message);

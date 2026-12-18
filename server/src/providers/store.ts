@@ -3,6 +3,7 @@ import net from 'node:net';
 import OpenAI from 'openai';
 import { db, now } from '../db.js';
 import { env } from '../env.js';
+import { newId } from '../lib/ids.js';
 import { presetById, type ApiStyle } from './presets.js';
 
 /**
@@ -87,6 +88,12 @@ export interface ResolvedProvider {
   /** xAI-only extras: web_search / x_search tools, encrypted reasoning, /responses/compact. */
   isXai: boolean;
   client: OpenAI;
+  /** The account this provider belongs to, so a "slug::model" choice can switch to its other providers. */
+  userId?: string;
+  /** Set when this is one of the account's extra providers (see extra_providers). */
+  slug?: string;
+  /** The model as written in settings ("slug::model" on an extra provider); `model` is the bare id sent to the API. */
+  ref?: string;
 }
 
 export interface ProviderInput {
@@ -165,11 +172,11 @@ export function storedKey(row: any): string {
 export async function providerFor(userId: string): Promise<ResolvedProvider> {
   const row = await getProviderRow(userId);
   if (row) {
-    return buildProvider({ preset: row.preset, baseURL: row.base_url, api: row.api === 'responses' ? 'responses' : 'chat', model: row.model, vision: !!row.vision, apiKey: storedKey(row) || (row.preset === 'xai' ? env.xaiKey : '') });
+    return { ...buildProvider({ preset: row.preset, baseURL: row.base_url, api: row.api === 'responses' ? 'responses' : 'chat', model: row.model, vision: !!row.vision, apiKey: storedKey(row) || (row.preset === 'xai' ? env.xaiKey : '') }), userId };
   }
   const d = serverDefault();
   if (!d) throw new Error('No AI provider is set up. Open Settings → AI provider and add one.');
-  return d;
+  return { ...d, userId };
 }
 
 export async function saveProvider(userId: string, p: Omit<ProviderInput, 'apiKey'> & { apiKey?: string }) {
@@ -182,4 +189,90 @@ export async function saveProvider(userId: string, p: Omit<ProviderInput, 'apiKe
 
 export async function clearProvider(userId: string) {
   await db.prepare('DELETE FROM ai_providers WHERE user_id=?').run(userId);
+}
+
+// ---------- extra providers ----------
+
+/**
+ * Providers next to the main one, so Auto can mix models from several (free Groq or NVIDIA models and a
+ * paid xAI key, say). A model on one of them is stored as "<slug>::<model id>"; a plain id means the main
+ * provider. The slug comes from the name when the provider is added and never changes afterwards.
+ */
+export const MODEL_REF_SEP = '::';
+const SLUG = /^[a-z0-9][a-z0-9-]{0,29}$/;
+
+export function providerSlug(name: string): string {
+  return String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '');
+}
+
+/** Split "groq::llama-3.3-70b" into its provider slug and model id. No slug: the main provider. */
+export function splitModelRef(ref: string): { slug: string | null; model: string } {
+  const s = String(ref ?? '');
+  const i = s.indexOf(MODEL_REF_SEP);
+  if (i <= 0) return { slug: null, model: s };
+  const slug = s.slice(0, i);
+  return SLUG.test(slug) ? { slug, model: s.slice(i + MODEL_REF_SEP.length) } : { slug: null, model: s };
+}
+
+export const modelRef = (slug: string | null | undefined, model: string) => (slug ? `${slug}${MODEL_REF_SEP}${model}` : model);
+
+export interface ExtraProviderInput {
+  name: string;
+  preset: string;
+  baseURL: string;
+  api: ApiStyle;
+  vision: boolean;
+  /** undefined = keep the saved key; '' = remove it. */
+  apiKey?: string;
+  enabled?: boolean;
+}
+
+export async function listExtraProviderRows(userId: string): Promise<any[]> {
+  return await db.prepare('SELECT * FROM extra_providers WHERE user_id=? ORDER BY created_at').all(userId) as any[];
+}
+
+export async function getExtraProviderRow(userId: string, idOrSlug: string): Promise<any | null> {
+  return (await db.prepare('SELECT * FROM extra_providers WHERE user_id=? AND (id=? OR slug=?)').get(userId, idOrSlug, idOrSlug) as any) ?? null;
+}
+
+/** Add (no id) or change an extra provider. Returns its row. Throws a readable error. */
+export async function saveExtraProvider(userId: string, p: ExtraProviderInput, id?: string): Promise<any> {
+  const name = String(p.name ?? '').trim().slice(0, 60);
+  if (!name) throw new Error('Give the provider a name');
+  if (id) {
+    const cur = await getExtraProviderRow(userId, id);
+    if (!cur) throw new Error('No such provider');
+    // A key is never carried over to a different host.
+    const keyEnc = p.apiKey === undefined ? (cur.base_url === p.baseURL ? cur.key_enc : null) : p.apiKey ? encryptKey(p.apiKey) : null;
+    await db.prepare('UPDATE extra_providers SET name=?, preset=?, base_url=?, api=?, vision=?, key_enc=?, enabled=?, updated_at=? WHERE id=? AND user_id=?')
+            .run(name, p.preset, p.baseURL, p.api, p.vision ? 1 : 0, keyEnc, p.enabled === false ? 0 : 1, now(), cur.id, userId);
+    return await getExtraProviderRow(userId, cur.id);
+  }
+  const slug = providerSlug(name);
+  if (!SLUG.test(slug)) throw new Error('Use letters or numbers in the name');
+  if (await getExtraProviderRow(userId, slug)) throw new Error(`You already have a provider called "${name}". Pick another name.`);
+  const newRowId = newId('prv');
+  await db.prepare(`INSERT INTO extra_providers(id,user_id,name,slug,preset,base_url,api,vision,key_enc,enabled,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(newRowId, userId, name, slug, p.preset, p.baseURL, p.api, p.vision ? 1 : 0, p.apiKey ? encryptKey(p.apiKey) : null, p.enabled === false ? 0 : 1, now(), now());
+  return await getExtraProviderRow(userId, newRowId);
+}
+
+export async function deleteExtraProvider(userId: string, id: string): Promise<boolean> {
+  const cur = await getExtraProviderRow(userId, id);
+  if (!cur) return false;
+  await db.prepare('DELETE FROM extra_providers WHERE id=? AND user_id=?').run(cur.id, userId);
+  return true;
+}
+
+/** An extra provider row as a provider for `model`. */
+export function buildExtraProvider(userId: string, row: any, model: string): ResolvedProvider {
+  const p = buildProvider({ preset: row.preset, baseURL: row.base_url, api: row.api === 'responses' ? 'responses' : 'chat', model, vision: !!row.vision, apiKey: storedKey(row) });
+  return { ...p, name: row.name, userId, slug: row.slug };
+}
+
+/** The enabled extra provider with this slug, set to `model`; null if there is none. */
+export async function resolveExtraProvider(userId: string, slug: string, model: string): Promise<ResolvedProvider | null> {
+  const row = await getExtraProviderRow(userId, slug);
+  if (!row || row.slug !== slug || !row.enabled) return null;
+  return buildExtraProvider(userId, row, model);
 }

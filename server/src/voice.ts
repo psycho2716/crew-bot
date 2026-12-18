@@ -2,7 +2,8 @@
 // speaks as the bot, and relays real work to the bot's main text agent loop.
 // This module mints the ephemeral secret, builds the voice agent's prompt and tools, serves the relay
 // tools, records call start/end rows, and proxies TTS (voice preview) and STT (composer dictation).
-import { AUTO_MODEL, autoStandard, backgroundProvider, withModel } from './providers/auto.js';
+import { AUTO_MODEL, autoStandard, backgroundProvider, freeWhy, spendLimitsOn, withModel } from './providers/auto.js';
+import { freeFallback } from './providers/budget.js';
 import { Hono } from 'hono';
 import { db, now } from './db.js';
 import { providerFor } from './providers/store.js';
@@ -406,6 +407,12 @@ voiceApi.post('/turn', async (c) => {
   let p;
   try { p = await withModel(base, bot.model && bot.model !== AUTO_MODEL ? bot.model : bot.model === AUTO_MODEL ? await autoStandard(user.id, base) : base.model); }
   catch (e: any) { return c.json({ error: e?.message ?? String(e) }, 400); }
+  // With spending limits on, calls use a free model: a call has many turns and no per-turn cost check.
+  if (await spendLimitsOn(user.id) && !(await freeWhy(user.id, p))) {
+    const free = await freeFallback(user.id, base).catch(() => null);
+    if (!free) return c.json({ error: 'Spending limits are on and no free model is available for this call.' }, 400);
+    p = free;
+  }
   // Keep the system prompt and the most recent turns, starting at a user message.
   let recent = chat.messages.slice(1).slice(-40);
   while (recent.length && recent[0].role !== 'user') recent = recent.slice(1);

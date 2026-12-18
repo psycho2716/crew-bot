@@ -2,10 +2,11 @@ import { Hono } from 'hono';
 import { env } from '../env.js';
 import { requireUser, type AuthVars } from '../lib/auth.js';
 import { PRESETS, presetById, type ApiStyle } from './presets.js';
-import { buildProvider, providerFor, checkBaseUrl, clearProvider, getProviderRow, saveProvider, storedKey, type ProviderInput } from './store.js';
+import { buildProvider, providerFor, checkBaseUrl, clearProvider, deleteExtraProvider, getExtraProviderRow, getProviderRow, listExtraProviderRows, modelRef, saveExtraProvider, saveProvider, splitModelRef, storedKey, type ExtraProviderInput, type ProviderInput } from './store.js';
 import { completeText } from './adapt.js';
-import { freeInListing, freeLabels, freeModels, getRouting, inputLabels, inputLabelsFromListing, lastPick, listModelInfo, setRouting, tierModels } from './auto.js';
+import { extraListings, freeInListing, freeLabels, freeModels, getRouting, inputLabels, inputLabelsFromListing, lastPick, listModelInfo, setRouting, tierModels } from './auto.js';
 import { db } from '../db.js';
+import { getLimits, listOwnPrices, setLimits, setOwnPrice, spending } from './budget.js';
 
 /** Settings → AI provider. Mounted at /api/ai-provider. */
 export const providerApi = new Hono<AuthVars>();
@@ -39,6 +40,7 @@ async function parse(userId: string, b: any, opts: { requireKey?: boolean } = {}
   if ('error' in base) return base.error;
   const model = String(b?.model ?? '').trim().slice(0, 200);
   if (!model) return 'Enter a model name';
+  if (splitModelRef(model).slug) return 'Pick a model this provider lists. Models on your other providers go in the Auto tiers or a Bot’s own model.';
   const api: ApiStyle = b?.api === 'responses' ? 'responses' : 'chat';
   const vision = b?.vision !== false;
 
@@ -110,9 +112,11 @@ providerApi.get('/current-models', async (c) => {
     const models = listing.models;
     // What each model can read (text, image, audio…), for the labels in the pickers.
     const inputs = await inputLabels(p.baseURL, [...new Set([...models, p.model])], listing.inputs ?? {});
-    return c.json({ ...info, models, free: await freeLabels(userId, p), inputs });
+    const extra = await extraCatalog(userId, c.req.query('refresh') === '1');
+    return c.json({ ...info, models: [...models, ...extra.models], free: await freeLabels(userId, p), inputs: { ...inputs, ...extra.inputs }, providers: extra.providers });
   } catch (e: any) {
-    return c.json({ ...info, models: [], free: await freeLabels(userId, p).catch(() => ({})), inputs: await inputLabels(p.baseURL, [p.model]).catch(() => ({})), error: describeError(e) });
+    const extra = await extraCatalog(userId).catch(() => ({ models: [] as string[], inputs: {}, providers: [] }));
+    return c.json({ ...info, models: extra.models, free: await freeLabels(userId, p).catch(() => ({})), inputs: { ...(await inputLabels(p.baseURL, [p.model]).catch(() => ({}))), ...extra.inputs }, providers: extra.providers, error: describeError(e) });
   }
 });
 
@@ -164,4 +168,137 @@ providerApi.post('/models', async (c) => {
   } catch (e: any) {
     return c.json({ models: [], error: describeError(e) });
   }
+});
+
+// ---------- extra providers ----------
+
+/** The extra providers' models for the pickers, as "slug::model". */
+async function extraCatalog(userId: string, refresh = false) {
+  const models: string[] = [];
+  const inputs: Record<string, string[]> = {};
+  const providers: { slug: string; name: string; count: number; error?: string }[] = [];
+  for (const l of await extraListings(userId, refresh)) {
+    providers.push({ slug: l.slug, name: l.name, count: l.models.length, ...(l.error ? { error: describeError({ message: l.error }) } : {}) });
+    const labels = await inputLabels(l.baseURL, l.models, l.inputs).catch(() => ({} as Record<string, string[]>));
+    for (const m of l.models) {
+      const ref = modelRef(l.slug, m);
+      models.push(ref);
+      if (labels[m]) inputs[ref] = labels[m];
+    }
+  }
+  return { models, inputs, providers };
+}
+
+function extraView(r: any) {
+  const key = storedKey(r);
+  return { id: r.id, name: r.name, slug: r.slug, preset: r.preset, baseURL: r.base_url, api: r.api as ApiStyle, vision: !!r.vision, enabled: !!r.enabled, hasKey: !!key, keyHint: keyHint(key), updatedAt: r.updated_at };
+}
+
+/**
+ * Validate an extra provider from the browser. `cur` is the saved row when changing one. `apiKey`
+ * undefined keeps the saved key, only while the base URL stays the same. The server's own xAI key is
+ * never lent to an extra provider.
+ */
+function parseExtra(b: any, cur: any | null): { input: ExtraProviderInput; key: string } | string {
+  const preset = presetById(String(b?.preset ?? cur?.preset ?? ''));
+  if (!preset) return 'Pick a provider';
+  const base = checkBaseUrl(String(b?.baseURL || cur?.base_url || preset.baseURL));
+  if ('error' in base) return base.error;
+  const name = String(b?.name ?? cur?.name ?? preset.name).trim().slice(0, 60);
+  const api: ApiStyle = (b?.api ?? cur?.api ?? preset.api) === 'responses' ? 'responses' : 'chat';
+  const vision = b?.vision === undefined ? (cur ? !!cur.vision : true) : b.vision !== false;
+  const enabled = b?.enabled === undefined ? (cur ? !!cur.enabled : true) : !!b.enabled;
+  let apiKey: string | undefined;
+  let key: string;
+  if (typeof b?.apiKey === 'string') { key = b.apiKey.trim().slice(0, 1000); apiKey = key; }
+  else if (cur && cur.base_url === base.url) { apiKey = undefined; key = storedKey(cur); }
+  else { apiKey = ''; key = ''; }
+  if (!key && !preset.keyOptional) return `Enter your ${preset.name} API key`;
+  return { input: { name, preset: preset.id, baseURL: base.url, api, vision, apiKey, enabled }, key };
+}
+
+providerApi.get('/extra', async (c) => {
+  return c.json({ providers: (await listExtraProviderRows(c.get('user').id)).map(extraView) });
+});
+
+providerApi.post('/extra', async (c) => {
+  const userId = c.get('user').id;
+  const r = parseExtra(await c.req.json().catch(() => ({})), null);
+  if (typeof r === 'string') return c.json({ error: r }, 400);
+  try { return c.json({ provider: extraView(await saveExtraProvider(userId, r.input)) }); }
+  catch (e: any) { return c.json({ error: e?.message ?? String(e) }, 400); }
+});
+
+providerApi.patch('/extra/:id', async (c) => {
+  const userId = c.get('user').id;
+  const cur = await getExtraProviderRow(userId, c.req.param('id'));
+  if (!cur) return c.json({ error: 'No such provider' }, 404);
+  const r = parseExtra(await c.req.json().catch(() => ({})), cur);
+  if (typeof r === 'string') return c.json({ error: r }, 400);
+  try { return c.json({ provider: extraView(await saveExtraProvider(userId, r.input, cur.id)) }); }
+  catch (e: any) { return c.json({ error: e?.message ?? String(e) }, 400); }
+});
+
+providerApi.delete('/extra/:id', async (c) => {
+  const ok = await deleteExtraProvider(c.get('user').id, c.req.param('id'));
+  return ok ? c.json({ ok: true }) : c.json({ error: 'No such provider' }, 404);
+});
+
+/**
+ * Check an extra provider's settings by listing its models: this proves the URL and key work and costs
+ * nothing, unlike a test prompt. `id` uses that provider's saved key when none is typed.
+ */
+providerApi.post('/extra/test', async (c) => {
+  const userId = c.get('user').id;
+  const b = await c.req.json().catch(() => ({}));
+  const cur = b?.id ? await getExtraProviderRow(userId, String(b.id)) : null;
+  const r = parseExtra(b, cur);
+  if (typeof r === 'string') return c.json({ ok: false, error: r }, 400);
+  const p = buildProvider({ preset: r.input.preset, baseURL: r.input.baseURL, api: r.input.api, model: '', vision: r.input.vision, apiKey: r.key });
+  const t0 = Date.now();
+  try {
+    const raw: any[] = [];
+    for await (const m of (await p.client.models.list({ timeout: 15_000 } as any)) as any) {
+      if (m?.id) raw.push(m);
+      if (raw.length >= 2000) break;
+    }
+    const free = freeInListing(p.baseURL, raw);
+    return c.json({ ok: true, ms: Date.now() - t0, models: raw.length, free: Object.keys(free).length });
+  } catch (e: any) {
+    return c.json({ ok: false, error: describeError(e) });
+  }
+});
+
+// ---------- spending limits for paid models ----------
+
+const BUDGET_MAX_USD = 100_000;
+const usdOrNull = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > BUDGET_MAX_USD) throw new Error('Limits must be dollar amounts of 0 or more');
+  return n;
+};
+
+providerApi.get('/budget', async (c) => {
+  const userId = c.get('user').id;
+  return c.json({ limits: await getLimits(userId), spend: await spending(userId), prices: await listOwnPrices(userId) });
+});
+
+providerApi.put('/budget', async (c) => {
+  const userId = c.get('user').id;
+  const b = await c.req.json().catch(() => ({})) as any;
+  try {
+    await setLimits(userId, { enforced: !!b.enforced, dailyUsd: usdOrNull(b.dailyUsd), monthlyUsd: usdOrNull(b.monthlyUsd), perTurnUsd: usdOrNull(b.perTurnUsd) });
+  } catch (e: any) { return c.json({ error: e?.message ?? 'Could not save the limits' }, 400); }
+  return c.json({ limits: await getLimits(userId), spend: await spending(userId) });
+});
+
+/** Set a model's price (dollars per million tokens), or remove it with inputPerM: null. */
+providerApi.put('/budget/price', async (c) => {
+  const userId = c.get('user').id;
+  const b = await c.req.json().catch(() => ({})) as any;
+  try {
+    await setOwnPrice(userId, String(b.model ?? ''), b.inputPerM === null ? null : usdOrNull(b.inputPerM), usdOrNull(b.outputPerM));
+  } catch (e: any) { return c.json({ error: e?.message ?? 'Could not save the price' }, 400); }
+  return c.json({ prices: await listOwnPrices(userId) });
 });

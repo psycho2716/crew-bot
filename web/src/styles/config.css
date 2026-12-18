@@ -226,6 +226,11 @@
 .provider-key span { flex: 1; font-size: 13px; color: var(--color-text-secondary); }
 .provider-vision { padding: 0; }
 .provider-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.extra-provider__slug { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 6px; }
+.spend-now { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--color-text-secondary); margin: 8px 0; }
+.spend-now b { color: var(--color-text-primary, inherit); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.spend-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 12px 0; }
+.extra-provider__form { display: flex; flex-direction: column; gap: 12px; padding: 16px; margin-top: 12px; }
 
 /* Model id box with a full dropdown (AI provider, Gemini) */
 .model-combo { position: relative; flex: 1; min-width: 0; }

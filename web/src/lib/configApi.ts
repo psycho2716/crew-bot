@@ -88,6 +88,14 @@ export interface AutoModels {
 /** Model id -> why it's free. */
 export type FreeMap = Record<string, string>;
 
+/** A provider next to the main one. Its models are written "slug::model" in model choices. */
+export interface ExtraProvider { id: string; name: string; slug: string; preset: string; baseURL: string; api: ApiStyle; vision: boolean; enabled: boolean; hasKey: boolean; keyHint: string; updatedAt: number }
+/** `apiKey` left out keeps the saved key (only while the base URL is unchanged). */
+export interface SpendLimits { enforced: boolean; dailyUsd: number | null; monthlyUsd: number | null; perTurnUsd: number | null }
+export interface SpendNow { last24h: number; thisMonth: number; reserved: number }
+export interface OwnPrice { model: string; inputPerM: number; outputPerM: number }
+export interface ExtraProviderDraft { name: string; preset: string; baseURL: string; api: ApiStyle; vision: boolean; enabled?: boolean; apiKey?: string }
+
 export const configApi = {
   gemini: () => req<GeminiState>('GET', '/gemini'),
   saveGemini: (p: { apiKey?: string; model?: string }) => req<GeminiState>('PUT', '/gemini', p),
@@ -105,6 +113,14 @@ export const configApi = {
   autoModels: (botId?: string) => req<AutoModels>('GET', `/ai-provider/auto${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`),
   setAutoModels: (r: { fast?: string; powerful?: string; standard?: string; freeOnly?: boolean; freeList?: string[] | null }) => req<{ ok: boolean }>('PUT', '/ai-provider/auto', r),
   currentModels: (refresh = false) => req<{ provider: string | null; defaultModel: string | null; models: string[]; free?: FreeMap; inputs?: InputMap; error?: string }>('GET', `/ai-provider/current-models${refresh ? '?refresh=1' : ''}`),
+  extraProviders: () => req<{ providers: ExtraProvider[] }>('GET', '/ai-provider/extra'),
+  addExtraProvider: (p: ExtraProviderDraft) => req<{ provider: ExtraProvider }>('POST', '/ai-provider/extra', p),
+  updateExtraProvider: (id: string, p: Partial<ExtraProviderDraft>) => req<{ provider: ExtraProvider }>('PATCH', `/ai-provider/extra/${encodeURIComponent(id)}`, p),
+  deleteExtraProvider: (id: string) => req<{ ok: boolean }>('DELETE', `/ai-provider/extra/${encodeURIComponent(id)}`),
+  testExtraProvider: (p: ExtraProviderDraft & { id?: string }) => req<{ ok: boolean; ms?: number; models?: number; free?: number; error?: string }>('POST', '/ai-provider/extra/test', p),
+  budget: () => req<{ limits: SpendLimits; spend: SpendNow; prices: OwnPrice[] }>('GET', '/ai-provider/budget'),
+  setBudget: (l: SpendLimits) => req<{ limits: SpendLimits; spend: SpendNow }>('PUT', '/ai-provider/budget', l),
+  setModelPrice: (model: string, inputPerM: number | null, outputPerM?: number | null) => req<{ prices: OwnPrice[] }>('PUT', '/ai-provider/budget/price', { model, inputPerM, outputPerM }),
   aiModels: (p: ProviderDraft) => req<{ models: string[]; free?: FreeMap; inputs?: InputMap; error?: string }>('POST', '/ai-provider/models', p),
 
   settings: (botId: string) => req<BotSettingsBundle>('GET', `/bots/${botId}/settings`),

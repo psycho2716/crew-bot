@@ -1,5 +1,5 @@
 import { db, now } from '../db.js';
-import { providerFor, type ResolvedProvider } from './store.js';
+import { buildExtraProvider, listExtraProviderRows, modelRef, providerFor, resolveExtraProvider, splitModelRef, type ResolvedProvider } from './store.js';
 
 /**
  * "Auto" model choice for a Bot. Each turn is sorted into a tier from what is being asked:
@@ -21,17 +21,28 @@ export type Tier = 'fast' | 'standard' | 'powerful';
 
 // ---------- the provider's models ----------
 
-const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]> }>();
+const listCache = new Map<string, { at: number; models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]>; prices: Record<string, ListedPrice> }>();
+/** Recent listing failures, so a provider that is down doesn't add its timeout to every turn. */
+const listFailures = new Map<string, { at: number; error: Error }>();
+const LIST_FAILURE_TTL_MS = 90_000;
 
 /** Model ids the provider lists, and which of them it marks as free (cached 10 minutes). */
-export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]> }> {
+export async function listModelInfo(userId: string, p: ResolvedProvider, refresh = false): Promise<{ models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]>; prices: Record<string, ListedPrice> }> {
   const key = `${userId}\n${p.baseURL}`;
   const hit = listCache.get(key);
   if (hit && !refresh && Date.now() - hit.at < 10 * 60_000) return hit;
+  const failed = listFailures.get(key);
+  if (failed && !refresh && Date.now() - failed.at < LIST_FAILURE_TTL_MS) throw failed.error;
+  try { return await listModelsNow(key, p); }
+  catch (e: any) { listFailures.set(key, { at: Date.now(), error: e instanceof Error ? e : new Error(String(e)) }); throw e; }
+}
+
+async function listModelsNow(key: string, p: ResolvedProvider): Promise<{ at: number; models: string[]; free: Record<string, string>; vision: string[]; inputs: Record<string, ModelInput[]>; prices: Record<string, ListedPrice> }> {
   const ids: string[] = [];
   const free: Record<string, string> = {};
   const vision: string[] = [];
   const listed: Record<string, ModelInput[]> = {};
+  const prices: Record<string, ListedPrice> = {};
   for await (const m of (await p.client.models.list({ timeout: 15_000 } as any)) as any) {
     if (!m?.id) continue;
     const id = String(m.id);
@@ -40,12 +51,15 @@ export async function listModelInfo(userId: string, p: ResolvedProvider, refresh
     const own = listedInputs(m);
     if (own) listed[id] = own;
     if (own?.includes('image')) vision.push(id);
+    const price = listedPrice(m);
+    if (price) prices[id] = price;
     const why = freeReason(p.baseURL, id, m);
     if (why) free[id] = why;
     if (ids.length >= 2000) break;
   }
-  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free, vision: [...new Set(vision)], inputs: listed };
+  const out = { at: Date.now(), models: [...new Set(ids)].sort(), free, vision: [...new Set(vision)], inputs: listed, prices };
   listCache.set(key, out);
+  listFailures.delete(key);
   return out;
 }
 
@@ -141,8 +155,18 @@ const FREE_TIER_HOSTS: Record<string, string> = {
   'api.groq.com': 'Groq free tier',
 };
 
+/** A model's price from its listing, in US dollars per million tokens (OpenRouter lists dollars per token). */
+export interface ListedPrice { inputPerM: number; outputPerM: number }
+function listedPrice(raw: any): ListedPrice | null {
+  const pr = raw?.pricing;
+  if (!pr || typeof pr !== 'object') return null;
+  const i = Number(pr.prompt), o = Number(pr.completion);
+  if (!Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) return null; // -1 = varies
+  return { inputPerM: i * 1e6, outputPerM: o * 1e6 };
+}
+
 /** Why a model costs nothing, or null if it may be billed. */
-function freeReason(baseURL: string, id: string, raw?: any): string | null {
+export function freeReason(baseURL: string, id: string, raw?: any): string | null {
   if (isLocalURL(baseURL)) return 'runs on your computer';
   if (/:free$/i.test(id)) return 'marked free by the provider';
   const pr = raw?.pricing;
@@ -251,9 +275,55 @@ export async function freeModels(userId: string, p: ResolvedProvider, routingIn?
   const detected: Record<string, string> = { ...(info?.free ?? {}) };
   // A local server that can't list models: the model it is set to is still free.
   if (!info && isLocalURL(p.baseURL)) detected[p.model] = 'runs on your computer';
+  // Free models on the account's other providers, as "slug::model".
+  Object.assign(detected, await extraFreeModels(userId));
   const chat = (m: string) => !NOT_CHAT.test(m);
   const models = (routing.freeList ?? Object.keys(detected)).filter(chat).sort();
   return { models, detected, listed: !!info };
+}
+
+/** Free models on each enabled extra provider, keyed "slug::model". A provider that can't list is skipped. */
+export async function extraFreeModels(userId: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const l of await extraListings(userId)) {
+    for (const [m, why] of Object.entries(l.free)) out[modelRef(l.slug, m)] = `${why} (${l.name})`;
+  }
+  return out;
+}
+
+export interface ExtraListing { slug: string; name: string; baseURL: string; models: string[]; free: Record<string, string>; inputs: Record<string, ModelInput[]>; error?: string }
+
+/** The model listing of every enabled extra provider (cached like the main one). */
+export async function extraListings(userId: string, refresh = false): Promise<ExtraListing[]> {
+  const rows = (await listExtraProviderRows(userId)).filter((r) => r.enabled);
+  return await Promise.all(rows.map(async (r): Promise<ExtraListing> => {
+    const p = buildExtraProvider(userId, r, '');
+    try {
+      const l = await listModelInfo(userId, p, refresh);
+      return { slug: r.slug, name: r.name, baseURL: r.base_url, models: l.models, free: l.free, inputs: l.inputs ?? {} };
+    } catch (e: any) {
+      return { slug: r.slug, name: r.name, baseURL: r.base_url, models: [], free: {}, inputs: {}, error: String(e?.message ?? e).slice(0, 200) };
+    }
+  }));
+}
+
+/**
+ * Why this provider's current model costs nothing, or null if it may be billed: the user's free list,
+ * the provider's listing ($0, ":free"), a local server, or a provider with a free tier.
+ */
+export async function freeWhy(userId: string, p: ResolvedProvider): Promise<string | null> {
+  const ref = p.ref ?? p.model;
+  const routing = await getRouting(userId);
+  if (routing.freeList?.includes(ref)) return 'you marked it free';
+  let listed: Record<string, string> = {};
+  try { listed = (await listModelInfo(userId, p)).free; } catch { /* provider can't list models */ }
+  return listed[p.model] ?? freeReason(p.baseURL, p.model);
+}
+
+/** True when spending limits are switched on for this account. */
+export async function spendLimitsOn(userId: string): Promise<boolean> {
+  const r = await db.prepare('SELECT enforced FROM spend_limits WHERE user_id=?').get(userId) as any;
+  return !!r?.enforced;
 }
 
 /** Every model to label "free" in model lists, with why: the user's list if they edited it, else the detected one. */
@@ -327,7 +397,12 @@ export async function autoStandard(userId: string, base: ResolvedProvider): Prom
  */
 export async function backgroundProvider(userId: string, botId?: string): Promise<ResolvedProvider> {
   const base = await providerFor(userId);
-  if (!(await getRouting(userId)).freeOnly) return base;
+  if (!(await getRouting(userId)).freeOnly) {
+    // With spending limits on, summaries and memory upkeep use a free model rather than a paid one.
+    if (!(await spendLimitsOn(userId)) || (await freeWhy(userId, base))) return base;
+    try { return await withModel(base, (await freeTierModels(userId, base, await getRouting(userId))).standard); }
+    catch { return base; }
+  }
   if (botId) {
     const b = await db.prepare('SELECT model FROM bots WHERE id=?').get(botId) as any;
     if (b?.model && b.model !== AUTO_MODEL) return base;
@@ -464,6 +539,15 @@ export function isImageError(e: any): boolean {
 }
 
 /** The provider for `model`, text-only if that model is known not to read images. */
-export async function withModel<P extends { baseURL: string; model: string; vision: boolean }>(base: P, model: string): Promise<P> {
-  return { ...base, model, vision: base.vision && !(await isTextOnly(base.baseURL, model)) };
+export async function withModel<P extends { baseURL: string; model: string; vision: boolean; userId?: string }>(base: P, model: string): Promise<P> {
+  // "slug::model": a model on one of the account's extra providers.
+  const ref = splitModelRef(model);
+  if (ref.slug && base.userId) {
+    const other = await resolveExtraProvider(base.userId, ref.slug, ref.model);
+    if (other) return { ...base, ...other, ref: modelRef(ref.slug, ref.model), vision: other.vision && !(await isTextOnly(other.baseURL, ref.model)) } as P;
+    // That provider was removed or turned off: use the main provider's default model instead.
+    console.warn(`[providers] ${ref.slug} is not an enabled provider; using the default model`);
+    return { ...base, model: base.model, ref: undefined, vision: base.vision && !(await isTextOnly(base.baseURL, base.model)) };
+  }
+  return { ...base, model, ref: undefined, vision: base.vision && !(await isTextOnly(base.baseURL, model)) };
 }

@@ -14,6 +14,7 @@ import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
 import { AUTO_MODEL, escalate, escalateAfterFailure, fallbackModel, isImageError, markTextOnly, rememberFallback, routeTurn, withModel, type TaskInput, seesImages } from '../providers/auto.js';
 import { recordUsage } from '../usage.js';
+import { chargeCall, estimateTokens, freeFallback, isBudgetBlocked, releaseCall, reserveCall, startTurn, type Hold } from '../providers/budget.js';
 import { activityFor, policyFor, resetLoadedTools, runComposioTool, similarToolNames, toolMap, toolsForTurn, type ToolCtx, type ToolResult } from './tools.js';
 import { announcesAction, extractTextToolCalls, isFailure, isFeedback, isSilenceNote, mayBeSilenceNote, parseArgs, visibleText } from './recovery.js';
 import { listSkills, matchingSkills, recentUserText } from './skills.js';
@@ -258,6 +259,7 @@ async function runTurn(botId: string, trigger: Trigger) {
     }
 
     const base = await providerFor(userId);
+    startTurn(botId);
     // A Bot can pick its own model on the account's provider, or "auto": a model chosen per request.
     const auto = bot.model === AUTO_MODEL;
     let provider = await withModel(base, auto || !bot.model ? base.model : bot.model);
@@ -305,8 +307,8 @@ async function runTurn(botId: string, trigger: Trigger) {
       }
       // Auto: after failed attempts (repeated tool errors, empty or unusable replies), try a stronger model.
       if (auto && check.wantsStrongerModel()) {
-        const up = await escalateAfterFailure(userId, botId, base, provider.model, check.reason).catch(() => null);
-        if (up) { console.log(`[auto] ${provider.model} → ${up.model}: ${check.reason}`); provider = await withModel(base, up.model); }
+        const up = await escalateAfterFailure(userId, botId, base, provider.ref ?? provider.model, check.reason).catch(() => null);
+        if (up) { console.log(`[auto] ${provider.ref ?? provider.model} → ${up.model}: ${check.reason}`); provider = await withModel(base, up.model); }
       }
       if (step === MAX_STEPS - 3) check.note('You are almost out of steps for this turn. Finish now: give the user the result so far and what is left.');
       tools = await toolsNow();
@@ -325,7 +327,7 @@ async function runTurn(botId: string, trigger: Trigger) {
           try {
             result = await callModel(ctx, provider, tools, ctrl.signal, extra);
           } catch (e2: any) {
-            const next = auto && !ctrl.signal.aborted && isModelError(e2) ? await fallbackModel(userId, base, provider.model) : null;
+            const next = auto && !ctrl.signal.aborted && isModelError(e2) ? await fallbackModel(userId, base, provider.ref ?? provider.model) : null;
             if (!next) throw e2;
             rememberFallback(botId, next);
             provider = await withModel(base, next);
@@ -334,7 +336,7 @@ async function runTurn(botId: string, trigger: Trigger) {
         } else {
           // Auto picked a model the provider refused (renamed, not available on this key): use the default,
           // or with free models only another free model.
-          const next = auto && isModelError(e) ? await fallbackModel(userId, base, provider.model) : null;
+          const next = auto && isModelError(e) ? await fallbackModel(userId, base, provider.ref ?? provider.model) : null;
           if (!next) throw e;
           console.warn(`[auto] ${provider.model} failed (${e?.status ?? ''} ${e?.message ?? e}); using ${next}`);
           rememberFallback(botId, next);
@@ -585,9 +587,8 @@ async function withToolFallback<T>(_provider: ResolvedProvider, tools: any[], ru
   }
 }
 
-async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[], signal: AbortSignal, notes: string[] = []): Promise<{ output: any[] }> {
+async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[], signal: AbortSignal, notes: string[] = [], budgetRetry = false): Promise<{ output: any[] }> {
   const { botId, userId } = ctx;
-  const bot = await getBotRow(botId);
   offeredTools.set(botId, new Set(tools.filter((t) => t?.type === 'function').map((t) => String(t.name ?? t.function?.name))));
   // Runs inside the bot's serial queue, so compaction can't race a turn.
   const history = await maybeCompact(botId, await loadHistory(botId)).catch(async () => await loadHistory(botId));
@@ -603,8 +604,30 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
     // message: chat providers fold a late system message into the first one, where it would be missed.
     ...(notes.length ? [{ role: 'user', content: `[Note from the app, not from the user]\n${notes.join('\n')}` }] : []),
   ];
-  if (provider.api === 'chat') return callChatModel(botId, provider, items, history.length, tools, signal);
+  // Spending guard: a paid model is used only while the owner's limits leave room; otherwise a free one.
+  let hold: Hold;
+  try {
+    hold = await reserveCall(userId, botId, provider, estimateTokens(items, tools));
+  } catch (e: any) {
+    if (!isBudgetBlocked(e) || budgetRetry) throw e;
+    const free = await freeFallback(userId, await providerFor(userId)).catch(() => null);
+    if (!free) throw new Error(`${e.reason} No free model is available to carry on with.`);
+    console.warn(`[budget] ${provider.ref ?? provider.model} blocked (${e.reason}); using ${free.ref ?? free.model}`);
+    return callModel(ctx, free, tools, signal, [...notes, `${e.reason} This step runs on a free model instead; if the work needs the stronger model, say so to the user.`], true);
+  }
+  try {
+    return provider.api === 'chat'
+      ? await callChatModel(botId, provider, items, history.length, tools, signal, hold)
+      : await callResponsesModel(ctx, provider, items, history.length, tools, signal, hold);
+  } finally {
+    releaseCall(hold);
+  }
+}
 
+/** Responses API providers (xAI, OpenAI): stream the reply into a message row. */
+async function callResponsesModel(ctx: ToolCtx, provider: ResolvedProvider, items: any[], historyLen: number, tools: any[], signal: AbortSignal, hold: Hold): Promise<{ output: any[] }> {
+  const { botId, userId } = ctx;
+  const bot = await getBotRow(botId);
   const extras = provider.isXai || provider.preset === 'openai';
   const body: any = {
     model: provider.model,
@@ -662,13 +685,13 @@ async function callModel(ctx: ToolCtx, provider: ResolvedProvider, tools: any[],
   }
   if (msgSeq !== null) await flush(false);
   if (!final) throw new Error('model stream ended without a response');
-  if (final.usage?.input_tokens) await noteUsage(botId, final.usage.input_tokens, history.length);
-  await recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: final.usage?.input_tokens, outputTokens: final.usage?.output_tokens });
+  if (final.usage?.input_tokens) await noteUsage(botId, final.usage.input_tokens, historyLen);
+  await recordUsage({ botId, kind: 'chat', provider: provider.slug ?? provider.preset, model: provider.ref ?? provider.model, inputTokens: final.usage?.input_tokens, outputTokens: final.usage?.output_tokens, costUsd: chargeCall(hold, botId, final.usage?.input_tokens, final.usage?.output_tokens) });
   return { output: tagOutput(final.output ?? [], provider) };
 }
 
 /** Chat Completions providers (OpenRouter, NVIDIA, Groq, Ollama, …): same streaming into a message row. */
-async function callChatModel(botId: string, provider: ResolvedProvider, items: any[], historyLen: number, tools: any[], signal: AbortSignal): Promise<{ output: any[] }> {
+async function callChatModel(botId: string, provider: ResolvedProvider, items: any[], historyLen: number, tools: any[], signal: AbortSignal, hold: Hold): Promise<{ output: any[] }> {
   const messages = toChatMessages(items, provider.vision);
   let msgSeq: number | null = null;
   let raw = '';
@@ -726,7 +749,7 @@ async function callChatModel(botId: string, provider: ResolvedProvider, items: a
     msgSeq = null;
   }
   if (result.inputTokens) await noteUsage(botId, result.inputTokens, historyLen);
-  await recordUsage({ botId, kind: 'chat', provider: provider.preset, model: provider.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+  await recordUsage({ botId, kind: 'chat', provider: provider.slug ?? provider.preset, model: provider.ref ?? provider.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens, costUsd: chargeCall(hold, botId, result.inputTokens, result.outputTokens) });
   return { output: result.output };
 }
 

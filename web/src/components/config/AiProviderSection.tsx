@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { configApi, type AutoModels, type ProviderDraft, type ProviderPreset, type ProviderState } from '../../lib/configApi';
 import { ConfirmButton, Field, Segmented, Switch } from './ui';
 import { ModelCombo } from './ModelCombo';
+import { ExtraProvidersSection } from './ExtraProvidersSection';
+import { SpendLimitsSection } from './SpendLimitsSection';
 import { loadModelCatalog, reloadModelCatalog, subscribeModelCatalog } from '../../lib/modelCatalog';
 
 type TestResult = { ok: boolean; text: string } | null;
@@ -209,7 +211,11 @@ export function AiProviderSection() {
         <div className="cfg-field__hint">Voice calls always use xAI’s realtime voice. Built-in web search is only available on xAI and OpenAI (X search only on xAI).</div>
       </section>
 
+      <ExtraProvidersSection presets={state.presets} />
+
       {cur && <AutoModelSection />}
+
+      <SpendLimitsSection />
     </>
   );
 }
@@ -281,7 +287,7 @@ function AutoModelSection() {
       <div className="cfg-field__hint auto-intro">
         Set a Bot’s model to <b>Auto</b> (in the model menu next to the message box) and each request goes to the model that fits it:
         greetings and quick questions to <b>Fast</b>, everyday work to <b>Standard</b>, and research, code, files and multi-step computer work to <b>Powerful</b>.
-        If a model fails, Auto falls back to Standard.
+        If a model fails, Auto falls back to Standard. Models on your other providers are listed as <b>name::model</b>, so each tier can use a different provider.
       </div>
 
       <div className="auto-free">
