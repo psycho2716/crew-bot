@@ -15,7 +15,7 @@ import { guardTelegramTool, stripTelegramFromComposioOutput } from './telegram-g
 import { scheduleRoutine, unscheduleRoutine } from '../routines.js';
 import { createEventRoutine, deleteEventTrigger, describeEvent, listTriggerTypes } from '../triggers.js';
 import { setCheckins } from '../proactive.js';
-import { childHelper, createSubagent, deleteSubagent, helperKindLabel, helperTitle, listSubagents, noteHelperStarted, relayTarget, resourceBotId, setHelperStatus } from './subagents.js';
+import { childHelper, createSubagent, deleteSubagent, helperKindLabel, helperTitle, listSubagents, memoryOwnerId, noteHelperStarted, relayTarget, resourceBotId, setHelperStatus } from './subagents.js';
 import { isEmoji, latestUserMessage, setBotReaction } from '../reactions.js';
 import { fillSecrets, fillSecretsDeep, hideSecrets } from '../privacy.js';
 import { createRoom, postToRoom } from './rooms.js';
@@ -280,10 +280,11 @@ export const TOOLS: ToolDef[] = [
       const body = String(a.body ?? '').trim().slice(0, 20000);
       const description = String(a.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
       if (!name || !body) return { output: JSON.stringify({ ok: false, error: 'name and body are required' }), summary: 'Skill not saved' };
-      const cur = await db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(ctx.botId, name) as any;
+      const owner = await memoryOwnerId(ctx.botId);
+      const cur = await db.prepare('SELECT id FROM skills WHERE bot_id=? AND lower(name)=lower(?)').get(owner, name) as any;
       if (cur) await db.prepare('UPDATE skills SET name=?, body=?, description=?, updated_at=? WHERE id=?').run(name, body, description, now(), cur.id);
-      else await db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), ctx.botId, name, body, description, now(), now());
-      hub.emit(ctx.userId, { type: 'memories', botId: ctx.botId }); // settings reload skills on this too
+      else await db.prepare('INSERT INTO skills(id,bot_id,name,body,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(newId('skl'), owner, name, body, description, now(), now());
+      hub.emit(ctx.userId, { type: 'memories', botId: owner }); // settings reload skills on this too
       return { output: JSON.stringify({ ok: true, updated: !!cur }), summary: `${cur ? 'Updated' : 'Saved'} skill “${name}”` };
     },
   },
@@ -443,7 +444,7 @@ export const TOOLS: ToolDef[] = [
     activity: 'remembering',
     label: 'Saving notes',
     impl: async (a, ctx) => {
-      await db.prepare('INSERT INTO memories(id,bot_id,text,created_at) VALUES (?,?,?,?)').run(newId('mem'), ctx.botId, String(a.text), now());
+      await db.prepare('INSERT INTO memories(id,bot_id,text,created_at) VALUES (?,?,?,?)').run(newId('mem'), await memoryOwnerId(ctx.botId), String(a.text), now());
       return { output: 'Saved to memory.', summary: 'Saved a memory' };
     },
   },
@@ -455,7 +456,7 @@ export const TOOLS: ToolDef[] = [
     label: 'Searching memory',
     impl: async (a, ctx) => {
       const words = String(a.query).toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-      const all = await db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC').all(ctx.botId) as any[];
+      const all = await db.prepare('SELECT text, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC').all(await memoryOwnerId(ctx.botId)) as any[];
       const hits = all.filter((m) => !words.length || words.some((w) => m.text.toLowerCase().includes(w))).slice(0, 20);
       return { output: JSON.stringify(hits.map((h) => h.text)) };
     },

@@ -12,6 +12,7 @@ import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBot
 import { deleteMessage, isEmoji, toggleUserReaction } from './reactions.js';
 import { deliverUserMessage, answerQuestionCard, saveSecretCard } from './messages.js';
 import { helperOf } from './agent/subagents.js';
+import { createSummonChat, endSummonChat, summonChatOf } from './agent/summon-chat.js';
 import { enqueue, interrupt, resolveApproval, summonContext } from './agent/loop.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
 import { orgo } from './orgo.js';
@@ -326,6 +327,25 @@ api.post('/bots/:id/messages', async (c) => {
   const summoned = summonContext(rawSummon);
   const { row } = await deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web', speaker, ...(summoned ? { summoned } : {}) });
   return c.json({ row });
+});
+
+// ---------- Call Crewbot temporary chats (the desktop bar's typed requests) ----------
+
+/** Start a temporary chat with one of the user's Bots; the bar sends its typed requests there. */
+api.post('/summon/chats', async (c) => {
+  const { botId } = await c.req.json<{ botId?: string }>().catch(() => ({} as { botId?: string }));
+  const chat = await createSummonChat(c.get('user').id, String(botId ?? ''));
+  if (!chat) return c.json({ error: 'not found' }, 404);
+  return c.json(chat);
+});
+
+/** The bar closed: end its temporary chat. Saving what it learned runs after the reply. */
+api.delete('/summon/chats/:id', async (c) => {
+  const userId = c.get('user').id;
+  const id = c.req.param('id');
+  if (!(await summonChatOf(userId, id))) return c.json({ error: 'not found' }, 404);
+  void endSummonChat(userId, id).catch((e) => console.warn('[summon-chat] end failed', e?.message ?? e));
+  return c.json({ ok: true });
 });
 
 api.post('/bots/:id/interrupt', async (c) => {

@@ -61,7 +61,7 @@ test('Gemini speech: finds a TTS model, asks for audio in the chosen voice, retu
     const body = JSON.parse(String(init?.body));
     assert.deepEqual(body.generationConfig.responseModalities, ['AUDIO']);
     assert.equal(body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
-    assert.match(body.contents[0].parts[0].text, /Sunny today\./);
+    assert.equal(body.contents[0].parts[0].text, 'Sunny today.', 'only the words to say, no instruction to read out');
     return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: pcm.toString('base64') } }] } }] });
   }) as typeof fetch;
   t.after(() => { globalThis.fetch = realFetch; });

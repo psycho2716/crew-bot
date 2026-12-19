@@ -269,8 +269,12 @@ const SCHEMA = {
 
 export interface ConsolidateResult { added: string[]; skipped: number; considered: number }
 
-/** Extract durable facts from messages newer than the bot's last consolidation. */
-export async function consolidateBot(botId: string, opts: { upTo?: number } = {}): Promise<ConsolidateResult> {
+/**
+ * Extract durable facts from messages newer than the bot's last consolidation. `into`: save them to another Bot
+ * (a Call Crewbot chat's facts go to its parent before the chat is deleted).
+ */
+export async function consolidateBot(botId: string, opts: { upTo?: number; into?: string } = {}): Promise<ConsolidateResult> {
+  const owner = opts.into ?? botId;
   const bot = await getBotRow(botId);
   if (!bot) return { added: [], skipped: 0, considered: 0 };
   const job = await db.prepare('SELECT last_consolidated_at FROM memory_jobs WHERE bot_id=?').get(botId) as any;
@@ -292,7 +296,7 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
     .join('\n');
   if (transcript.length > 24_000) transcript = transcript.slice(-24_000);
 
-  const existing = (await db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(botId) as any[]).map((m) => m.text as string);
+  const existing = (await db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(owner) as any[]).map((m) => m.text as string);
   const outText = await completeText(
     await backgroundProvider(bot.user_id, botId),
     CONSOLIDATE_PROMPT,
@@ -308,13 +312,13 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
   for (const text of proposed.slice(0, 8)) {
     const t = text.slice(0, 300);
     if ([...existing, ...added].some((e) => similar(e, t))) { skipped++; continue; }
-    await ins.run(newId('mem'), botId, t, now());
+    await ins.run(newId('mem'), owner, t, now());
     added.push(t);
   }
   await mark({ added: added.length, skipped, at: now() }, lastAt);
   if (added.length) {
     console.log(`[memory] consolidated ${bot.name} (${botId}): +${added.length} (skipped ${skipped} duplicates)`);
-    hub.emit(bot.user_id, { type: 'memories', botId });
+    hub.emit(bot.user_id, { type: 'memories', botId: owner });
   }
   return { added, skipped, considered: msgs.length };
 }

@@ -25,6 +25,8 @@ const XAI = 'https://api.x.ai/v1';
 const VOICE_MODEL = process.env.XAI_VOICE_MODEL ?? 'grok-voice-latest';
 const STT_MODEL = process.env.XAI_STT_MODEL ?? 'grok-voice-transcribe-2.0';
 const SAMPLE_RATE = 24000;
+/** Longest text one Gemini read-aloud request takes. */
+const GEMINI_SPEAK_MAX = 1500;
 const xaiHeaders = () => ({ Authorization: `Bearer ${env.xaiKey}` });
 
 // ---------- voices / languages ----------
@@ -630,14 +632,17 @@ voiceApi.post('/preview', async (c) => {
   const s = bot ? settingsOf(bot) : { voice: 'luna', speed: 1, language: 'auto' };
   const voice = String(p.voice || s.voice).slice(0, 80);
   const language = p.language && langName(p.language) ? p.language : s.language;
-  const text = String(p.text || `Hi, I'm ${bot?.name ?? 'your Bot'}. This is how I'll sound when we talk.`).slice(0, 400);
+  const said = String(p.text || `Hi, I'm ${bot?.name ?? 'your Bot'}. This is how I'll sound when we talk.`);
+  const text = said.slice(0, 400);
+  // Gemini reads longer passages (the summon bar sends a reply in parts of up to this size).
+  const geminiText = said.slice(0, GEMINI_SPEAK_MAX);
   const codec = p.codec === 'pcm' ? 'pcm' : 'mp3';
   const pcmReply = (pcm: Buffer) => c.body(new Uint8Array(pcm), 200, { 'Content-Type': `audio/pcm;rate=${SAMPLE_RATE}`, 'Cache-Control': 'no-store' });
   // The Bot's Gemini voice (PCM only): asked for (the Call Crewbot bar), or the Bot talks through Gemini; else a fallback below.
   const geminiVoice = bot?.gemini_voice || DEFAULT_GEMINI_VOICE;
   const wantsGemini = codec === 'pcm' && (p.engine === 'gemini' || bot?.voice_engine === 'gemini');
   if (wantsGemini) {
-    const pcm = await geminiSpeak(user.id, text, geminiVoice);
+    const pcm = await geminiSpeak(user.id, geminiText, geminiVoice);
     if (pcm) return pcmReply(pcm);
   }
   const r = !env.xaiKey ? null : await fetch(`${XAI}/tts`, {
@@ -649,7 +654,7 @@ voiceApi.post('/preview', async (c) => {
   if (!r?.ok) {
     if (r) console.warn('[voice] tts failed', r.status, (await r.text().catch(() => ''))?.slice(0, 200));
     // xAI is unavailable (no key, a rejected key, an outage): speak with Gemini instead when it wasn't tried yet.
-    const pcm = codec === 'pcm' && !wantsGemini ? await geminiSpeak(user.id, text, geminiVoice) : null;
+    const pcm = codec === 'pcm' && !wantsGemini ? await geminiSpeak(user.id, geminiText, geminiVoice) : null;
     if (pcm) return pcmReply(pcm);
     return c.json({ error: 'Preview unavailable' }, 502);
   }

@@ -53,6 +53,10 @@ export const api = {
   createBot: (b: Pick<Bot, 'name' | 'avatarShape' | 'avatarColor' | 'mode'>) => req<{ bot: Bot }>('POST', '/bots', b),
   markRead: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/read`),
   rows: (id: string) => req<{ generation: number; rows: Row[] }>('GET', `/bots/${id}/rows`),
+  /** Start a temporary chat with a Bot for the desktop's Call Crewbot bar (one per opening of the bar). */
+  summonChat: (botId: string) => req<{ id: string }>('POST', '/summon/chats', { botId }),
+  /** End a temporary chat: the server keeps what it learned on the Bot and deletes it. Survives the page closing. */
+  endSummonChat: (id: string) => fetch(`/api/summon/chats/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include', keepalive: true }).then(() => undefined, () => undefined),
   /** A message from the desktop's summon bar, with the app and window the user was in. */
   summon: (id: string, text: string, summoned: { app?: string; title?: string }, voiceCheck?: string) =>
     req<{ row: Row }>('POST', `/bots/${id}/messages`, { text, summoned, ...(voiceCheck ? { voiceCheck } : {}) }),

@@ -15,6 +15,16 @@ import type { CardBody } from '../types.js';
  */
 
 const MULTITASK_MARK = 'The user sent this while you were busy';
+
+/**
+ * A temporary chat from the desktop's Call Crewbot bar (typed requests): a hidden child Bot that is the parent
+ * Bot in a fresh conversation. It is not a helper: it answers the user itself, keeps its own cards, isn't
+ * removed when a run ends and doesn't report back. It lasts while the bar is open (see summon-chat.ts).
+ */
+export const SUMMON_CHAT_LABEL = 'Call Crewbot chat';
+export const isSummonChat = (b: { hidden?: unknown; parent_bot_id?: unknown; label?: unknown } | null | undefined) =>
+  !!b && !!Number(b.hidden) && !!b.parent_bot_id && b.label === SUMMON_CHAT_LABEL;
+const NOT_SUMMON_CHAT = `COALESCE(label,'')<>'${SUMMON_CHAT_LABEL}'`;
 const HELPER_CAP = 4;
 
 /** Columns for helpers (parent_bot_id, hidden, multitask) are in server/migrations; kept as a no-op for callers. */
@@ -24,7 +34,7 @@ const helpersReady = () => true;
 export async function createSubagent(parentId: string, goal: string, label?: string) {
   const p = await db.prepare('SELECT * FROM bots WHERE id=?').get(parentId) as any;
   if (!p) throw new Error('parent not found');
-  const active = (await db.prepare('SELECT COUNT(*) n FROM bots WHERE parent_bot_id=? AND hidden=1').get(parentId) as any).n;
+  const active = (await db.prepare(`SELECT COUNT(*) n FROM bots WHERE parent_bot_id=? AND hidden=1 AND ${NOT_SUMMON_CHAT}`).get(parentId) as any).n;
   if (active >= HELPER_CAP) throw new Error(`You already have ${HELPER_CAP} temporary helpers. Do this part yourself.`);
   const id = newId('sub');
   const name = `${p.name} · ${(label || goal).replace(/\s+/g, ' ').trim().slice(0, 32)}`;
@@ -56,6 +66,12 @@ export async function resourceBotIds(botId: string): Promise<string[]> {
   return [botId];
 }
 
+/** Where a Bot's memories and skills live: a Call Crewbot chat saves to its parent, so what it learns is kept. */
+export async function memoryOwnerId(botId: string): Promise<string> {
+  const b = await db.prepare('SELECT hidden, parent_bot_id, label FROM bots WHERE id=?').get(botId) as any;
+  return isSummonChat(b) ? String(b.parent_bot_id) : botId;
+}
+
 /** Whose apps, files, and keys a turn should use. Helpers use the parent. */
 export async function resourceBotId(botId: string): Promise<string> {
   const ids = await resourceBotIds(botId);
@@ -63,7 +79,7 @@ export async function resourceBotId(botId: string): Promise<string> {
 }
 
 export async function listSubagents(parentId: string) {
-  return Promise.all((await db.prepare('SELECT id, name, created_at FROM bots WHERE parent_bot_id=? AND hidden=1 ORDER BY created_at').all(parentId) as any[]).map(async (s) => {
+  return Promise.all((await db.prepare(`SELECT id, name, created_at FROM bots WHERE parent_bot_id=? AND hidden=1 AND ${NOT_SUMMON_CHAT} ORDER BY created_at`).all(parentId) as any[]).map(async (s) => {
     const last = await db.prepare("SELECT body FROM rows WHERE bot_id=? AND kind='message' ORDER BY seq DESC LIMIT 1").get(s.id) as any;
     const live = getLive(s.id);
     return {
@@ -95,11 +111,11 @@ export async function deleteSubagent(parentId: string, subId: string) {
   return true;
 }
 
-/** Any hidden child: a multitask fork or a temporary helper from spawn_subagent. */
+/** Any hidden child: a multitask fork or a temporary helper from spawn_subagent. A Call Crewbot chat is not one. */
 export async function childHelper(botId: string) {
   if (!helpersReady()) return null;
   const b = await db.prepare('SELECT * FROM bots WHERE id=?').get(botId) as any;
-  if (!b?.parent_bot_id || !b.hidden) return null;
+  if (!b?.parent_bot_id || !b.hidden || isSummonChat(b)) return null;
   return b;
 }
 

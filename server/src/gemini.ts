@@ -88,7 +88,8 @@ export async function geminiSpeak(userId: string, text: string, voice?: string):
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Say this naturally:\n${text}` }] }],
+        // Only the words to say: any instruction placed here is read aloud with them.
+        contents: [{ parts: [{ text }] }],
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
       }),
       signal: AbortSignal.timeout(45_000),

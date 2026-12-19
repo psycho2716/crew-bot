@@ -15,6 +15,7 @@ import { initTriggers } from './triggers.js';
 import { initProactive } from './proactive.js';
 import { initTelegram } from './telegram.js';
 import { initSubagents, reapIdleMultitaskHelpers } from './agent/subagents.js';
+import { sweepSummonChats } from './agent/summon-chat.js';
 import { initRooms } from './agent/rooms.js';
 import { checkinsApi } from './routes-proactive.js';
 import { roomsApi } from './routes-rooms.js';
@@ -94,6 +95,10 @@ if (appEnv('NO_SCHEDULER') !== '1') {
 await initProactive(enqueue);
   // Telegram polling too: two servers reading one bot's updates conflict (Telegram allows one reader).
   await initTelegram();
+  // Call Crewbot chats whose bar never closed (the app quit or lost the network).
+  const sweep = () => { sweepSummonChats().catch((e) => console.warn('[summon-chat] sweep failed', e?.message ?? e)); };
+  sweep();
+  setInterval(sweep, 10 * 60_000).unref();
 } else console.log('[teammates] scheduler disabled (TEAMMATES_NO_SCHEDULER=1)');
 startIdleWatcher();
 startMemoryConsolidation();

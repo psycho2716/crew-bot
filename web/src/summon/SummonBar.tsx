@@ -10,7 +10,7 @@ import { createAudioContext, micErrorMessage, openMic, PcmPlayer } from '../voic
 import { endCall, setCallMuted, startCall, useVoice } from '../voice/call';
 import { useStore } from '../store';
 import { summonBridge, type BuddyMood, type SummonEvent } from './bridge';
-import { plainForSpeech } from './speech';
+import { plainForSpeech, speechParts } from './speech';
 import { isNewBuildDeployed } from './freshness';
 import { readSummonPrefs, type SummonPrefs } from './summonPrefs';
 
@@ -18,6 +18,9 @@ import { readSummonPrefs, type SummonPrefs } from './summonPrefs';
  * The bar the desktop app floats over any app (apps/desktop/src/summon.ts): ask the primary Bot by typing or by
  * holding Ctrl+Alt to talk, see its answer, approve what it asks, and hear the answer read aloud.
  * Messages sent here carry the app and window the user was in, so the Bot knows what "this" means.
+ *
+ * Typed requests (and recordings sent as text) go to a temporary chat of the Bot, started on the first message after
+ * the bar opens and ended when it hides: the bar shows and reads only that conversation, never the Bot's main chat.
  *
  * Talking is a push-to-talk Gemini Live call: holding Ctrl+Alt unmutes the call (started on first use), letting go
  * mutes it and Gemini answers aloud. Work it hands off runs as a summoned turn of the primary Bot. Without Gemini Live
@@ -31,6 +34,10 @@ const MUTE_KEY = 'crewbot.summon.muted';
 /** After an answer from talking has been read out, the bar hides itself this long later (if the pointer isn't on it). */
 const AUTO_HIDE_MS = 9000;
 const MAX_RECORD_MS = 90_000;
+/** Longest answer read aloud; it is read in parts, one after the other. */
+const MAX_READ_CHARS = 6000;
+/** Wait this long after the Bot stops before reading, in case another message of the same answer follows. */
+const READ_SETTLE_MS = 700;
 /** A summoned call hangs up after this long with nothing said, heard or running. */
 
 function pickMime(): string | undefined {
@@ -55,12 +62,30 @@ export function SummonBar() {
   const prefs = useRef<SummonPrefs>(readSummonPrefs());
   /** Answer as this Bot from now on, following its live state (the voice call reads it from the shared store). */
   const answerAs = (b: Bot | null) => {
+    endChat();
     setBot(b);
-    setRows([]);
-    setSentSeq(0);
+    follow(b?.id ?? null);
     const l = b ? roster.current.live.find((x) => x.botId === b.id) ?? null : null;
     setLive(l);
     if (b && l) useStore.setState((st) => ({ live: { ...st.live, [b.id]: l } }));
+  };
+  /** The conversation the bar shows: the temporary chat while one is open, else the Bot (for a voice call's cards). */
+  const feedRef = useRef<string | null>(null);
+  const follow = (id: string | null) => {
+    feedRef.current = id;
+    setRows([]);
+    setSentSeq(0);
+    spokenSeq.current = 0;
+    setLive(null);
+  };
+  /** This opening's temporary chat (created on the first typed request). */
+  const chatRef = useRef<string | null>(null);
+  const endChat = () => {
+    const id = chatRef.current;
+    if (!id) return;
+    chatRef.current = null;
+    void api.endSummonChat(id);
+    follow(botRef.current?.id ?? null);
   };
   const [over, setOver] = useState<{ app?: string; title?: string }>({});
   const [mode, setMode] = useState<'type' | 'talk'>('type');
@@ -110,7 +135,7 @@ export function SummonBar() {
       let ev: ServerEvent;
       try { ev = JSON.parse(m.data) as ServerEvent; } catch { return; }
       if (ev.type === 'rows' || ev.type === 'live' || ev.type === 'cleared') useStore.getState().handleEvent(ev);
-      const id = botRef.current?.id;
+      const id = feedRef.current;
       if (!id) return;
       if (ev.type === 'rows' && ev.botId === id) {
         setRows((prev) => {
@@ -177,55 +202,83 @@ export function SummonBar() {
 
   // ---------- speaking the answer ----------
 
+  /** Bumped by stopSpeech: reading that started earlier stops at its next step. */
+  const speechGen = useRef(0);
+  /** Readings run one after another; a new answer waits for the one being read. */
+  const speechChain = useRef<Promise<void>>(Promise.resolve());
+  const speechPending = useRef(0);
+
   const stopSpeech = useCallback(() => {
+    speechGen.current++;
     speech.current?.stop();
     speech.current = null;
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     setSpeaking(false);
   }, []);
 
-  const speak = useCallback(async (words: string, botId: string) => {
-    stopSpeech();
-    const say = plainForSpeech(words);
-    if (!say) return;
-    setSpeaking(true);
-    let stopped = false;
-    const ctx = createAudioContext();
-    const player = new PcmPlayer(ctx);
-    const end = () => { player.dispose(); void ctx.close().catch(() => {}); };
-    speech.current = { stop: () => { stopped = true; end(); } };
-    try {
-      // The answering Bot's own Gemini voice; xAI, then the system voice, if that fails.
-      const pcm = await voiceApi.preview({ botId, text: say, engine: 'gemini' });
-      if (stopped) return;
-      for (let i = 0; i < pcm.length; i += 2400) player.push(pcm.subarray(i, i + 2400));
-      await player.whenIdle(60_000);
-    } catch {
-      end();
-      if (stopped || typeof speechSynthesis === 'undefined') return;
-      await new Promise<void>((resolve) => {
-        const u = new SpeechSynthesisUtterance(say);
-        u.onend = () => resolve();
-        u.onerror = () => resolve();
-        speech.current = { stop: () => { speechSynthesis.cancel(); resolve(); } };
-        speechSynthesis.speak(u);
-      });
-    } finally {
-      if (!stopped) { end(); speech.current = null; setSpeaking(false); }
-    }
-  }, [stopSpeech]);
+  /** Say one part in the system voice (when the Bot's voice can't be had). */
+  const sayWithSystem = (say: string, gen: number) => new Promise<void>((resolve) => {
+    if (gen !== speechGen.current || typeof speechSynthesis === 'undefined') return resolve();
+    const u = new SpeechSynthesisUtterance(say);
+    u.onend = () => resolve();
+    u.onerror = () => resolve();
+    speech.current = { stop: () => { speechSynthesis.cancel(); resolve(); } };
+    speechSynthesis.speak(u);
+  });
 
+  /** Read parts in the answering Bot's own Gemini voice, fetching the next part while one plays. */
+  const readParts = useCallback(async (parts: string[], botId: string, gen: number) => {
+    const fetchPart = (t: string) => voiceApi.preview({ botId, text: t, engine: 'gemini' }).catch(() => null);
+    let next: Promise<Int16Array | null> | null = fetchPart(parts[0]);
+    for (let i = 0; i < parts.length; i++) {
+      const pcm = await next;
+      next = i + 1 < parts.length ? fetchPart(parts[i + 1]) : null;
+      if (gen !== speechGen.current) return;
+      if (!pcm) { await sayWithSystem(parts[i], gen); continue; }
+      const ctx = createAudioContext();
+      const player = new PcmPlayer(ctx);
+      const end = () => { player.dispose(); void ctx.close().catch(() => {}); };
+      speech.current = { stop: end };
+      for (let j = 0; j < pcm.length; j += 2400) player.push(pcm.subarray(j, j + 2400));
+      await player.whenIdle(pcm.length / 24 + 5000);
+      end();
+    }
+  }, []);
+
+  /** Read text aloud after anything already being read. */
+  const speak = useCallback((words: string, botId: string) => {
+    const parts = speechParts(plainForSpeech(words, MAX_READ_CHARS));
+    if (!parts.length) return;
+    const gen = speechGen.current;
+    speechPending.current++;
+    setSpeaking(true);
+    speechChain.current = speechChain.current
+      .then(() => (gen === speechGen.current ? readParts(parts, botId, gen) : undefined))
+      .catch(() => undefined)
+      .then(() => {
+        speechPending.current--;
+        if (gen === speechGen.current) speech.current = null;
+        if (!speechPending.current) setSpeaking(false);
+      });
+  }, [readParts]);
+
+  // Read the answer once the Bot has finished: only what wasn't read yet, so nothing restarts or repeats.
   useEffect(() => {
     if (!lastReply || streaming || running || !bot || muted || inCall) return;
     if (lastReply.seq <= spokenSeq.current) return;
-    spokenSeq.current = lastReply.seq;
-    void speak(replyText, bot.id);
-  }, [lastReply, streaming, running, bot, muted, replyText, speak, inCall]);
+    const t = setTimeout(() => {
+      const fresh = replies.filter((r) => r.seq > spokenSeq.current);
+      spokenSeq.current = lastReply.seq;
+      speak(fresh.map((r) => (r.body as MessageBody).text).join('\n\n'), bot.id);
+    }, READ_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [lastReply, streaming, running, bot, muted, replies, speak, inCall]);
 
   // ---------- showing and hiding ----------
 
   const hide = useCallback(() => {
     stopSpeech();
+    endChat(); // closing the bar ends this opening's temporary chat
     setCallMuted(true);
     clearTimeout(hideTimer.current);
     summonBridge?.hide();
@@ -287,7 +340,12 @@ export function SummonBar() {
     setError('');
     setPhase('sending');
     try {
-      const { row } = await api.summon(b.id, t, over, voiceCheck);
+      if (!chatRef.current) {
+        const chat = await api.summonChat(b.id);
+        chatRef.current = chat.id;
+        follow(chat.id);
+      }
+      const { row } = await api.summon(chatRef.current, t, over, voiceCheck);
       setSentSeq(row.seq);
       setText('');
       setPhase('working');
@@ -307,8 +365,10 @@ export function SummonBar() {
     setError('');
     const v = useVoice.getState();
     if (v.botId === b.id && (v.status === 'connecting' || v.status === 'live')) { setCallMuted(false); return true; }
-    setCallFromSeq(rowsRef.current[rowsRef.current.length - 1]?.seq ?? 0);
-    setSentSeq(0); // answers now come from the call, not from the last typed message
+    // Answers now come from the call; cards it raises show up in the Bot's own chat, so follow that.
+    if (feedRef.current !== b.id) follow(b.id);
+    setCallFromSeq(feedRef.current === b.id ? rowsRef.current[rowsRef.current.length - 1]?.seq ?? 0 : 0);
+    setSentSeq(0);
     const p = prefs.current;
     startCall(b.id, { engine: 'gemini', summoned: overRef.current, greet: p.greet });
     return true;
@@ -392,6 +452,16 @@ export function SummonBar() {
       }
     });
   }, [startRecording, stopRecording, hide, talkLive]);
+
+  // The desktop app can hide the bar by itself (the shortcut pressed again), and the app can quit: either way this
+  // opening is over, so its temporary chat ends and reading stops.
+  useEffect(() => {
+    const gone = () => { if (document.visibilityState === 'hidden') { stopSpeech(); endChat(); } };
+    const leave = () => endChat();
+    document.addEventListener('visibilitychange', gone);
+    window.addEventListener('pagehide', leave);
+    return () => { document.removeEventListener('visibilitychange', gone); window.removeEventListener('pagehide', leave); };
+  }, [stopSpeech]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
