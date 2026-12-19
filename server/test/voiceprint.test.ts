@@ -147,3 +147,28 @@ test('a reply to a Bot waiting on the user continues that task; private values n
   assert.ok(!/secret/i.test(t), t);
   void now;
 });
+
+test('answering an approval puts the waiting task back to work straight away', async () => {
+  const { db, now } = await import('../src/db.ts');
+  const { createBot } = await import('../src/bots.ts');
+  const bot = await createBot('usr_vp', { name: 'Heather', label: 'Daily Weather Brief' });
+  const id = await autoTask.startAutoTask('usr_vp', bot.id, "What's the current weather for today?");
+  await autoTask.settleAutoTask('usr_vp', bot.id, id, 'needs_input', 'Waiting for your approval');
+  await db.prepare('INSERT INTO pending_turns(bot_id,state) VALUES (?,?)').run(bot.id, JSON.stringify({ calls: [], outputs: [], autoTaskId: id }));
+  const row = async () => await db.prepare('SELECT state, note FROM tasks WHERE id=?').get(id) as { state: string; note: string };
+
+  await autoTask.resumeWaitingTask('usr_vp', bot.id, true);
+  assert.equal((await row()).state, 'working');
+  assert.doesNotMatch((await row()).note, /Waiting for your approval/);
+
+  await autoTask.settleAutoTask('usr_vp', bot.id, id, 'needs_input', 'Waiting for your approval');
+  await autoTask.resumeWaitingTask('usr_vp', bot.id, false);
+  assert.equal((await row()).state, 'working');
+
+  // Nothing pending (or no automatic task in it): nothing changes.
+  await db.prepare('DELETE FROM pending_turns WHERE bot_id=?').run(bot.id);
+  await autoTask.settleAutoTask('usr_vp', bot.id, id, 'done', 'Sunny');
+  await autoTask.resumeWaitingTask('usr_vp', bot.id, true);
+  assert.equal((await row()).state, 'done');
+  void now;
+});

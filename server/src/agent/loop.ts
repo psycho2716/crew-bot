@@ -22,7 +22,7 @@ import { listSkills, matchingSkills, recentUserText } from './skills.js';
 import { childHelper, helperKindLabel, helperTitle, mirrorCardToParent, resourceBotId, setHelperStatus, settleHelper } from './subagents.js';
 import { beginRoomTurn, botsSpeakingIn, endRoomTurn, mirrorAssistant, relayRoomLive } from './rooms.js';
 import { providerFor, type ResolvedProvider } from '../providers/store.js';
-import { dropAutoTask, isWorkBatch, recordFailedTask, settleAutoTask, startAutoTask, looksLikeReply } from './auto-task.js';
+import { dropAutoTask, isWorkBatch, recordFailedTask, resumeWaitingTask, settleAutoTask, startAutoTask, looksLikeReply } from './auto-task.js';
 import { speakerGated, speakerNote, type SpeakerCheck } from '../voiceprint.js';
 import { streamChat, tagOutput, toChatMessages, toChatTools, toResponsesInput } from '../providers/adapt.js';
 import { FIRST_RESPONSE_MS, isNoAnswer, noAnswerNote, withQuickGiveUp } from '../providers/quick-give-up.js';
@@ -969,5 +969,6 @@ export async function resolveApproval(userId: string, approvalId: string, decisi
       if (body?.card === 'approval' && body.approvalId === approvalId && body.status === 'pending') await updateRow(parentId, c.seq, { ...body, status });
     }
   }
+  await resumeWaitingTask(userId, ap.bot_id, decision !== 'deny').catch((e) => console.warn('[tasks] could not mark task working', e?.message ?? e));
   enqueue(ap.bot_id, { type: 'resume' });
 }

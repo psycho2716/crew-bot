@@ -81,6 +81,19 @@ export async function settleAutoTask(userId: string, botId: string, taskId: stri
   hub.emit(userId, { type: 'tasks', botId });
 }
 
+/**
+ * The user answered the approval a Bot's turn was waiting on: its automatic task is back at work from that moment,
+ * not only when the resumed turn ends (it showed "Waiting for your approval" while the Bot carried on).
+ */
+export async function resumeWaitingTask(userId: string, botId: string, approved: boolean) {
+  const row = await db.prepare('SELECT state FROM pending_turns WHERE bot_id=?').get(botId) as { state: string } | undefined;
+  if (!row) return;
+  let taskId: unknown;
+  try { taskId = (JSON.parse(row.state) as { autoTaskId?: unknown }).autoTaskId; } catch { return; }
+  if (typeof taskId !== 'string' || !taskId) return;
+  await settleAutoTask(userId, botId, taskId, 'working', approved ? 'Approved, working on it' : 'Declined, finding another way');
+}
+
 /** Drop an automatic task once the model started tracking the same work itself. */
 export async function dropAutoTask(userId: string, botId: string, taskId: string) {
   await db.prepare('DELETE FROM tasks WHERE id=? AND bot_id=?').run(taskId, botId);
