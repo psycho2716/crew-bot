@@ -41,7 +41,7 @@ export const voiceApi = {
     return r.json() as Promise<VoiceOptions>;
   }).catch((e) => { optionsPromise = null; throw e; })),
   /** `engine: 'gemini'` asks for Gemini Live whatever the Bot's call engine is; `summoned` = the window the desktop shortcut was used over. */
-  session: (botId: string, opts?: { engine?: 'gemini'; summoned?: { app?: string; title?: string } }) => post<VoiceSession>('/session', { botId, ...opts }),
+  session: (botId: string, opts?: { engine?: 'gemini'; summoned?: { app?: string; title?: string }; voice?: string }) => post<VoiceSession>('/session', { botId, ...opts }),
   /** One browser-voice turn: what the user said, an automatic note, or tool results. quiet = store results without replying. */
   turn: (botId: string, callId: string, input: { say?: string; note?: string; results?: { id: string; output: string }[]; quiet?: boolean }) =>
     post<{ text: string; toolCalls: { id: string; name: string; args: unknown }[] }>('/turn', { botId, callId, ...input }),

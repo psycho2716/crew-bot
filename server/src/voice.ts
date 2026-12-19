@@ -309,7 +309,7 @@ voiceApi.get('/options', async (c) => c.json({ voices: await listVoices(), langu
 
 voiceApi.post('/session', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json<{ botId: string; engine?: string; summoned?: unknown }>().catch(() => ({ botId: '' } as { botId: string; engine?: string; summoned?: unknown }));
+  const body = await c.req.json<{ botId: string; engine?: string; summoned?: unknown; voice?: unknown }>().catch(() => ({ botId: '' } as { botId: string; engine?: string; summoned?: unknown; voice?: unknown }));
   const bot = await ownBot(user.id, body.botId);
   if (!bot) return c.json({ error: 'not found' }, 404);
   const s = settingsOf(bot);
@@ -320,7 +320,9 @@ voiceApi.post('/session', async (c) => {
     const cfg = await geminiConfig(user.id);
     if (!cfg.key) return c.json({ error: 'Gemini Live isn’t set up. Add your Gemini API key in Settings → Voice.' }, 409);
     const instructions = await voiceInstructions(user.id, bot, s.language, summoned);
-    const setup = geminiSetup({ model: cfg.model, voice: bot.gemini_voice || DEFAULT_GEMINI_VOICE, language: s.language, instructions, tools: VOICE_TOOLS });
+    // A caller may pick one of the listed Gemini voices for this call (Settings → Voice → Call Crewbot); else the Bot's own.
+    const voice = typeof body.voice === 'string' && GEMINI_VOICES.includes(body.voice) ? body.voice : bot.gemini_voice || DEFAULT_GEMINI_VOICE;
+    const setup = geminiSetup({ model: cfg.model, voice, language: s.language, instructions, tools: VOICE_TOOLS });
     let minted;
     try { minted = await mintGeminiToken(user.id, setup); } catch (e: any) {
       console.warn('[voice] gemini token failed', e?.message);
@@ -332,7 +334,7 @@ voiceApi.post('/session', async (c) => {
     await emitBot(bot.id);
     return c.json({
       engine: 'gemini', callId, clientSecret: minted.token, expiresAt: Math.floor(Date.now() / 1000) + 1800, model: cfg.model,
-      websocketUrl: minted.websocketUrl, sampleRate: 24000, inputSampleRate: 16000, instructions, voice: bot.gemini_voice || DEFAULT_GEMINI_VOICE,
+      websocketUrl: minted.websocketUrl, sampleRate: 24000, inputSampleRate: 16000, instructions, voice,
       speed: 1, language: s.language, tools: VOICE_TOOLS, session: { setup },
     });
   }
@@ -593,6 +595,8 @@ voiceApi.post('/end', async (c) => {
   calls.delete(callId);
 
   const durationMs = now() - call.startedAt;
+  // A call that ended on an error is logged, so a failing Gemini Live or xAI call can be traced from the server logs.
+  if (error) console.warn('[voice] call ended with an error', { botId: bot.id, engine: bot.voice_engine, summoned: !!call.summoned, seconds: Math.round(durationMs / 1000), error: clip(String(error), 300) });
   const lines = (Array.isArray(transcript) ? transcript : [])
     .filter((t) => t && (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string' && t.text.trim())
     .slice(-200)

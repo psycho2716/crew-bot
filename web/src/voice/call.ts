@@ -48,7 +48,7 @@ let current: VoiceCall | null = null;
  * How a call starts. The desktop shortcut uses Gemini Live, passes the window it was used over, skips the greeting
  * and talks push-to-talk (the mic is muted between holds).
  */
-export interface CallOptions { engine?: 'gemini'; summoned?: { app?: string; title?: string }; greet?: boolean }
+export interface CallOptions { engine?: 'gemini'; summoned?: { app?: string; title?: string }; greet?: boolean; /** A Gemini voice for this call instead of the Bot's own. */ voice?: string }
 
 /** Start a call with a bot. Must be called from a user gesture (click) so audio can start. */
 export function startCall(botId: string, opts: CallOptions = {}) {
@@ -131,7 +131,7 @@ class VoiceCall {
       await this.mic.start().catch(() => { this.mic = null; });
     }
     try {
-      this.sess = await voiceApi.session(this.botId, { ...(this.opts.engine ? { engine: this.opts.engine } : {}), ...(this.opts.summoned ? { summoned: this.opts.summoned } : {}) });
+      this.sess = await voiceApi.session(this.botId, { ...(this.opts.engine ? { engine: this.opts.engine } : {}), ...(this.opts.summoned ? { summoned: this.opts.summoned } : {}), ...(this.opts.voice ? { voice: this.opts.voice } : {}) });
       if (this.ended) { stream.getTracks().forEach((t) => t.stop()); void voiceApi.end(this.botId, this.sess.callId, [], 'Cancelled'); return; }
       // Each engine wants its own mic rate (xAI 24 kHz, Gemini 16 kHz).
       const sess = this.sess;

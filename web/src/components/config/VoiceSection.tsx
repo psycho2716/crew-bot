@@ -3,6 +3,7 @@ import { configApi, type GeminiState } from '../../lib/configApi';
 import { ConfirmButton, Field } from './ui';
 import { ModelCombo } from './ModelCombo';
 import { VoiceIdSection } from './VoiceIdSection';
+import { CallCrewbotSection } from './CallCrewbotSection';
 
 /** Settings → Voice: set up Gemini Live so Bots can use it for voice calls. */
 export function VoiceSection() {
@@ -77,6 +78,8 @@ export function VoiceSection() {
         </div>
         <div className="cfg-field__hint">Choose the engine and the Gemini voice for each Bot under Voice chat in its details panel.</div>
       </section>
+
+      <CallCrewbotSection geminiReady={g.configured} />
     </>
   );
 }
