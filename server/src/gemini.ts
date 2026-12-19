@@ -73,6 +73,48 @@ function ttsModel(key: string): Promise<string | null> {
   return found;
 }
 
+const SPEAK_RATE = 24000;
+/** Fade the last few milliseconds out, so playback ends without a click. */
+const FADE_SAMPLES = Math.round(SPEAK_RATE * 0.015);
+
+/**
+ * Gemini's audio as 16-bit mono PCM at 24 kHz. It can come as raw samples (audio/L16) or as a whole WAV file; a WAV's
+ * header and trailing metadata chunks must not be played, or they sound as a burst of static at the end.
+ * Null for any other rate or layout.
+ */
+export function pcmFromGemini(buf: Buffer, mime: string): Buffer | null {
+  let rate = Number(/rate=(\d+)/i.exec(mime)?.[1] ?? SPEAK_RATE);
+  let data = buf;
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+    let found: Buffer | null = null;
+    for (let at = 12; at + 8 <= buf.length;) {
+      const id = buf.toString('ascii', at, at + 4);
+      const size = buf.readUInt32LE(at + 4);
+      const start = at + 8;
+      const end = Math.min(buf.length, start + size);
+      if (id === 'fmt ' && end - start >= 16) {
+        if (buf.readUInt16LE(start + 2) !== 1 || buf.readUInt16LE(start + 14) !== 16) return null; // mono, 16-bit only
+        rate = buf.readUInt32LE(start + 4);
+      } else if (id === 'data') {
+        found = buf.subarray(start, end);
+        break;
+      }
+      at = start + size + (size % 2);
+    }
+    if (!found) return null;
+    data = found;
+  }
+  if (rate !== SPEAK_RATE) return null;
+  const out = Buffer.from(data.subarray(0, data.length - (data.length % 2)));
+  const n = out.length / 2;
+  const fade = Math.min(FADE_SAMPLES, n);
+  for (let i = 0; i < fade; i++) {
+    const k = n - fade + i;
+    out.writeInt16LE(Math.round(out.readInt16LE(k * 2) * (1 - (i + 1) / fade)), k * 2);
+  }
+  return out;
+}
+
 /**
  * Speak text with a Gemini voice (the account's key, else the server's). Returns 16-bit mono PCM at 24 kHz,
  * or null when there is no key or the call failed.
@@ -101,9 +143,9 @@ export async function geminiSpeak(userId: string, text: string, voice?: string):
     const j: any = await r.json();
     const part = (j?.candidates?.[0]?.content?.parts ?? []).find((p: any) => p?.inlineData?.data);
     if (!part) return null;
-    const rate = Number(/rate=(\d+)/.exec(String(part.inlineData.mimeType ?? ''))?.[1] ?? 24000);
-    if (rate !== 24000) { console.warn('[voice] gemini tts gave an unexpected sample rate', rate); return null; }
-    return Buffer.from(part.inlineData.data, 'base64');
+    const pcm = pcmFromGemini(Buffer.from(part.inlineData.data, 'base64'), String(part.inlineData.mimeType ?? ''));
+    if (!pcm) console.warn('[voice] gemini tts gave audio in an unexpected format', part.inlineData.mimeType);
+    return pcm;
   } catch (e: any) {
     console.warn('[voice] gemini tts failed', e?.message ?? e);
     return null;

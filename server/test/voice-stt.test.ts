@@ -68,7 +68,7 @@ test('Gemini speech: finds a TTS model, asks for audio in the chosen voice, retu
 
   const out = await geminiSpeak('usr_x', 'Sunny today.', 'Puck');
   assert.ok(out);
-  assert.deepEqual([...out!], [...pcm]);
+  assert.equal(out!.length, pcm.length);
   // The model list is read once and kept.
   await geminiSpeak('usr_x', 'Again.', 'Puck');
   assert.equal(calls.filter((c) => c.endsWith('/v1beta/models')).length, 1);
@@ -85,4 +85,23 @@ test('Gemini speech: an unknown voice uses the default; a failed call gives null
   }) as typeof fetch;
   t.after(() => { globalThis.fetch = realFetch; });
   assert.equal(await geminiSpeak('usr_x', 'Hi.', 'NotAVoice'), null);
+});
+
+test('Gemini speech: a WAV reply is unpacked to its samples, so the header and trailing metadata are not played as static', async () => {
+  const { pcmFromGemini } = await import('../src/gemini.ts');
+  const samples = Buffer.alloc(24000 * 2, 0x10); // 1 s of 24 kHz 16-bit mono
+  const fmt = Buffer.alloc(16);
+  fmt.writeUInt16LE(1, 0); fmt.writeUInt16LE(1, 2); fmt.writeUInt32LE(24000, 4); fmt.writeUInt32LE(48000, 8); fmt.writeUInt16LE(2, 12); fmt.writeUInt16LE(16, 14);
+  const chunk = (id: string, data: Buffer) => { const h = Buffer.alloc(8); h.write(id, 0, 'ascii'); h.writeUInt32LE(data.length, 4); return Buffer.concat([h, data]); };
+  const body = Buffer.concat([Buffer.from('WAVE'), chunk('fmt ', fmt), chunk('data', samples), chunk('LIST', Buffer.from('INFOISFTLavf'))]);
+  const head = Buffer.alloc(8); head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(body.length, 4);
+  const out = pcmFromGemini(Buffer.concat([head, body]), 'audio/wav');
+  assert.ok(out);
+  assert.equal(out!.length, samples.length, 'only the samples');
+  assert.equal(out!.readInt16LE(0), samples.readInt16LE(0));
+  assert.equal(out!.readInt16LE(out!.length - 2), 0, 'the end fades out instead of clicking');
+
+  const raw = pcmFromGemini(Buffer.concat([samples, Buffer.from([7])]), 'audio/L16;codec=pcm;rate=24000');
+  assert.equal(raw!.length, samples.length, 'an odd trailing byte is dropped');
+  assert.equal(pcmFromGemini(samples, 'audio/L16;codec=pcm;rate=16000'), null, 'another sample rate is refused');
 });

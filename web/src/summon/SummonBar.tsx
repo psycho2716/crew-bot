@@ -416,6 +416,18 @@ export function SummonBar() {
     }
   }, [send, stopRecording, stopSpeech]);
 
+  // Typing: put the cursor in the box. The window may take focus a moment after the event, so try a few times.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const focusInput = useCallback(() => {
+    for (const ms of [0, 40, 120, 300, 600]) setTimeout(() => { if (modeRef.current === 'type') inputRef.current?.focus(); }, ms);
+  }, []);
+  useEffect(() => {
+    const onFocus = () => { if (modeRef.current === 'type') inputRef.current?.focus(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
   // Events from the desktop app: opened (to type or to talk), and the talk keys let go.
   const latest = useRef({ replyText: shownReply, approvals: approvals.length });
   latest.current = { replyText: shownReply, approvals: approvals.length };
@@ -440,7 +452,7 @@ export function SummonBar() {
         setOver(where);
         setMode(ev.mode);
         if (ev.mode === 'talk') { if (!talkLive()) void startRecording(); }
-        else setTimeout(() => inputRef.current?.focus(), 30);
+        else focusInput();
       } else if (ev.type === 'talk') {
         // Letting go (or pressing another key) mutes the call; Gemini answers what it heard.
         setCallMuted(true);
@@ -451,7 +463,7 @@ export function SummonBar() {
         }
       }
     });
-  }, [startRecording, stopRecording, hide, talkLive]);
+  }, [startRecording, stopRecording, hide, talkLive, focusInput]);
 
   // The desktop app can hide the bar by itself (the shortcut pressed again), and the app can quit: either way this
   // opening is over, so its temporary chat ends and reading stops.

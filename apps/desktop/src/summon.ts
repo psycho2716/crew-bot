@@ -103,7 +103,12 @@ function open(mode: Mode) {
   openedOver = watcher?.lastWindow() ?? null;
   place();
   if (mode === 'talk') bar!.showInactive();
-  else { bar!.show(); bar!.focus(); }
+  else {
+    bar!.show();
+    bar!.focus();
+    // Keyboard focus into the page too, so typing goes straight into the box.
+    bar!.webContents.focus();
+  }
   send({ type: 'open', mode, ...(openedOver ? { app: openedOver.app, title: openedOver.title } : {}) });
 }
 
