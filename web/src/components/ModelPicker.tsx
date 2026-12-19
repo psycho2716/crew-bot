@@ -3,7 +3,8 @@ import type { Bot } from '@shared/types';
 import { configApi, type AutoModels } from '../lib/configApi';
 import { loadModelCatalog, subscribeModelCatalog, type ModelCatalog } from '../lib/modelCatalog';
 import { useConfigUI } from '../configStore';
-import { FreeTag, InputTags } from './config/ModelCombo';
+import { InputTags, ModelName } from './config/ModelCombo';
+import { groupModels, modelName } from '../lib/modelGroups';
 
 /** Short label for a model id: "anthropic/claude-sonnet-5.5" -> "claude-sonnet-5.5". */
 const short = (m: string) => m.split('/').pop() || m;
@@ -40,11 +41,13 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
   }, [open]);
 
   const matches = useMemo(() => {
-    const all = cat?.models ?? [];
+    const all = (cat?.models ?? []).filter((m) => m !== AUTO);
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const list = words.length ? all.filter((m) => words.every((w) => m.toLowerCase().includes(w))) : all;
-    return list.slice(0, 60);
+    return words.length ? all.filter((m) => words.every((w) => m.toLowerCase().includes(w))) : all;
   }, [cat, q]);
+  /** One heading per provider, so it's clear where each model comes from. */
+  const groups = useMemo(() => groupModels(matches, cat?.provider ?? null, cat?.providers), [matches, cat]);
+  const slugs = useMemo(() => new Set((cat?.providers ?? []).map((p) => p.slug)), [cat]);
 
   const pick = async (model: string | null) => {
     setSaving(true);
@@ -60,7 +63,8 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
   const typed = q.trim();
   const exact = typed && (cat?.models ?? []).includes(typed);
   const free = cat?.free ?? {};
-  const tag = (m: string | null | undefined) => (m && free[m] ? <FreeTag why={free[m]} /> : null);
+  /** A model's name, green when it's free. */
+  const named = (m: string | null | undefined, label = m ?? '') => <ModelName name={label} why={m ? free[m] : undefined} />;
   /** What the model can read (text, image, audio…), once the catalog has loaded. */
   const reads = (m: string | null | undefined) => (m && cat && !cat.error ? <InputTags list={cat.inputs?.[m]} /> : null);
   const chipTitle = isAuto ? 'Model: Auto (chosen for each request)' : current ? `Model: ${current}${bot.model ? '' : ' (default)'}` : 'Choose a model';
@@ -78,8 +82,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
       >
         {isAuto && <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden><path d="M6 1l1.2 3.3L10.5 5.5 7.2 6.7 6 10 4.8 6.7 1.5 5.5l3.3-1.2z" fill="currentColor" /></svg>}
         {!isAuto && <svg className="model-chip__glyph" width="14" height="14" viewBox="0 0 16 16" aria-hidden><rect x="4" y="4" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M6.5 1.5v2M9.5 1.5v2M6.5 12.5v2M9.5 12.5v2M1.5 6.5h2M1.5 9.5h2M12.5 6.5h2M12.5 9.5h2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>}
-        <span className="model-chip__label">{isAuto ? 'Auto' : current ? short(current) : 'Model'}</span>
-        {isAuto ? (auto?.chosen.freeOnly && <span className="free-tag">(free)</span>) : tag(current)}
+        <span className="model-chip__label">{isAuto ? (auto?.chosen.freeOnly ? <ModelName name="Auto" why="Auto uses free models only" /> : 'Auto') : current ? named(current, short(current)) : 'Model'}</span>
         <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && (
@@ -115,7 +118,7 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
                   {auto && !auto.error && (
                     <span className="model-pop__tiers">
                       {(['fast', 'standard', 'powerful'] as const).map((t) => (
-                        <span key={t} className={`model-pop__tier${isAuto && auto.last?.tier === t ? ' is-last' : ''}`} title={auto.models[t]}><b>{TIER_LABEL[t]}</b> {short(auto.models[t])}{tag(auto.models[t])}{reads(auto.models[t])}</span>
+                        <span key={t} className={`model-pop__tier${isAuto && auto.last?.tier === t ? ' is-last' : ''}`} title={auto.models[t]}><b>{TIER_LABEL[t]}</b> {named(auto.models[t], short(auto.models[t]))}{reads(auto.models[t])}</span>
                       ))}
                     </span>
                   )}
@@ -124,26 +127,35 @@ export function ModelPicker({ bot, onError }: { bot: Bot; onError: (msg: string)
             )}
             <button type="button" role="option" aria-selected={!bot.model} className={`model-pop__item${!bot.model ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(null)}>
               <span>Account default</span>
-              <span className="model-pop__hint">{cat?.defaultModel ?? '…'}{tag(cat?.defaultModel)}{reads(cat?.defaultModel)}</span>
+              <span className="model-pop__hint">{cat?.defaultModel ? named(cat.defaultModel) : '…'}{reads(cat?.defaultModel)}</span>
             </button>
             {typed && !exact && (
               <button type="button" role="option" aria-selected={false} className="model-pop__item" disabled={saving} onClick={() => pick(typed)}>
                 <span>Use “{typed}”</span>
               </button>
             )}
-            {matches.filter((m) => m !== AUTO).map((m) => (
-              <button key={m} type="button" role="option" aria-selected={bot.model === m} className={`model-pop__item${bot.model === m ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(m)}>
-                <span>{m}{tag(m)}</span>
-                {reads(m)}
-              </button>
+            {groups.map((g) => (
+              <div key={g.slug ?? ''} className="model-pop__group" role="group" aria-label={g.name}>
+                <div className="model-pop__group-head">
+                  <span>{g.name}</span>
+                  <span className="model-pop__group-count">{g.models.length}{g.slug === null && (cat?.providers?.length ?? 0) > 0 ? ' · default' : ''}</span>
+                </div>
+                {g.error && <div className="model-pop__note">Couldn’t list models: {g.error}</div>}
+                {g.models.map((m) => (
+                  <button key={m} type="button" role="option" aria-selected={bot.model === m} title={m} className={`model-pop__item${bot.model === m ? ' is-active' : ''}`} disabled={saving} onClick={() => pick(m)}>
+                    <span>{named(m, modelName(m, slugs))}</span>
+                    {reads(m)}
+                  </button>
+                ))}
+              </div>
             ))}
             {!cat && <div className="model-pop__note">Loading models…</div>}
             {cat?.error && <div className="model-pop__note">Couldn’t list models: {cat.error}. You can still type a model id.</div>}
             {cat && !cat.error && q && !matches.length && <div className="model-pop__note">No listed model matches.</div>}
           </div>
           <div className="model-pop__foot">
-            <span>{cat?.provider ? `On ${cat.provider}` : 'No AI provider set up'}</span>
-            <button type="button" className="link-btn" onClick={() => { setOpen(false); useConfigUI.getState().openAppSettings('ai'); }}>{isAuto ? 'Auto settings' : 'Change provider'}</button>
+            <span>{cat?.provider ? (cat.providers?.length ? `${cat.providers.length + 1} providers` : `On ${cat.provider}`) : 'No AI provider set up'}</span>
+            <button type="button" className="link-btn" onClick={() => { setOpen(false); useConfigUI.getState().openAppSettings('ai'); }}>{isAuto ? 'Auto settings' : 'Add a provider'}</button>
             <button type="button" className="link-btn" onClick={() => void loadModelCatalog(true, true)}>Refresh</button>
           </div>
         </div>

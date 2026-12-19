@@ -71,6 +71,16 @@ function starPts(points: number, outer: number, inner: number, cx: number, cy: n
   });
 }
 
+/** A gear: `teeth` flat-topped teeth between radius `inner` and `outer`, the first centred at angle `rot`. */
+function gearPts(teeth: number, inner: number, outer: number, cx: number, cy: number, rot: number): Pt[] {
+  const step = (Math.PI * 2) / teeth;
+  const at = (a: number, r: number): Pt => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  return Array.from({ length: teeth }, (_, i) => {
+    const a = rot + i * step;
+    return [at(a - step * 0.3, inner), at(a - step * 0.17, outer), at(a + step * 0.17, outer), at(a + step * 0.3, inner)];
+  }).flat();
+}
+
 const E = (y = 48, dx = 10, s = 1) => ({ y, dx, s });
 const EAR_CUPS = rect(8, 50, 12, 24, 5) + rect(80, 50, 12, 24, 5);
 const A = (x1: number, y1: number, x2: number, y2: number, tip: 'ball' | 'square' = 'ball') => ({ x1, y1, x2, y2, tip });
@@ -104,6 +114,24 @@ const FACES = {
   },
   semicircle: { d: 'M10 82A40 40 0 0 1 90 82Q90 86 86 86L14 86Q10 86 10 82Z', eyes: E(68, 11, 0.95), antenna: A(50, 44, 50, 27) },
   pentagon: { d: roundPoly(starPts(5, 42, 27, 50, 58), 8), eyes: E(60, 9, 0.85), antenna: A(55, 27, 62, 15) },
+  cloud: {
+    d: circle(32, 62, 17) + circle(52, 50, 22) + circle(71, 60, 16),
+    parts: rect(12, 58, 76, 28, 14), eyes: E(66, 11), antenna: A(62, 31, 70, 17),
+  },
+  diamond: { d: roundPoly([[50, 22], [88, 57], [50, 90], [12, 57]], 14), eyes: E(57, 10, 0.9), antenna: A(57, 29, 66, 16) },
+  chat: {
+    d: rect(10, 30, 80, 46, 22), eyes: E(53, 12), antenna: A(50, 32, 50, 17),
+    parts: roundPoly([[20, 66], [40, 72], [16, 88]], 3),
+  },
+  teardrop: {
+    d: smooth([[64, 22], [72, 42], [77, 62], [68, 81], [49, 88], [29, 82], [20, 64], [26, 45], [44, 31]]),
+    eyes: E(63, 10), antenna: A(70, 38, 80, 27),
+  },
+  crown: {
+    d: roundPoly([[14, 86], [14, 48], [32, 64], [50, 38], [68, 64], [86, 48], [86, 86]], 5),
+    parts: circle(14, 42, 6) + circle(86, 42, 6), eyes: E(70, 10, 0.85), antenna: A(50, 40, 50, 27),
+  },
+  gear: { d: roundPoly(gearPts(6, 27, 35, 50, 57, -Math.PI / 6), 3), eyes: E(58, 10), antenna: A(58, 30, 66, 16) },
 } satisfies Record<string, ShapeDef>;
 
 type Face = keyof typeof FACES;
@@ -115,8 +143,9 @@ type Face = keyof typeof FACES;
 const SHAPE_FACE: Record<AvatarShape, Face> = {
   capsule: 'capsule', circle: 'circle', square: 'square', hex: 'hex', wedge: 'triangle', shield: 'shield',
   comm: 'comm', cyber: 'cyber', blob: 'blob', dome: 'semicircle', star: 'pentagon',
+  cloud: 'cloud', diamond: 'diamond', chat: 'chat', teardrop: 'teardrop', crown: 'crown', gear: 'gear',
   pebble: 'blob', bean: 'blob', egg: 'circle', squircle: 'square', tablet: 'square', cylinder: 'capsule',
-  gem: 'hex', crystal: 'hex', arch: 'semicircle', cloud: 'blob', teardrop: 'circle', leaf: 'blob',
+  gem: 'hex', crystal: 'hex', arch: 'semicircle', leaf: 'blob',
   sparkle: 'pentagon', clover: 'blob', flower: 'circle', heart: 'circle', house: 'square',
 };
 

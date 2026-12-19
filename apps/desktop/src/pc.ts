@@ -3,13 +3,20 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { POWER_DELAY_S, PcError, checkPcPath, checkPcUrl, isOpenableFile, matchApps, safeFileName, type PcApp, type PcRequest } from '../../../server/src/box/pc-core';
+import {
+  POWER_DELAY_S, PcError, checkPcPath, checkPcUrl, isOpenableFile, matchApps, safeFileName, shotSize, toFraction, type PcApp, type PcRequest,
+} from '../../../server/src/box/pc-core';
+import { takePhoto } from './pc-camera';
+import { input } from './pc-input';
+import { overlay, type OverlayMark } from './pc-overlay';
+import { uia, type FracBox } from './pc-uia';
 
 /**
  * PC control on this PC (Windows): runs one action a Bot asked for, from the fixed list in pc-core.ts.
  * Everything a Bot sends is checked again here. Programs are started only from the Start menu list, files that run
  * code are never opened, and no command line is built from a Bot's text (values reach PowerShell through
- * environment variables, into scripts that are fixed here).
+ * environment variables, into scripts that are fixed here). Mouse and keyboard go through pc-input.ts, the
+ * webcam through pc-camera.ts.
  */
 
 const run = (file: string, args: string[], env?: Record<string, string>, timeoutMs = 60_000) =>
@@ -111,8 +118,7 @@ async function printFile(p: string) {
 
 async function screenshot() {
   const d = screen.getPrimaryDisplay();
-  const scale = Math.min(1, 1600 / Math.max(d.size.width, d.size.height));
-  const size = { width: Math.round(d.size.width * scale), height: Math.round(d.size.height * scale) };
+  const size = shotSize(d.size.width, d.size.height);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
   const src = sources.find((s) => s.display_id === String(d.id)) ?? sources[0];
   if (!src || src.thumbnail.isEmpty()) throw new PcError('Couldn’t capture the screen.');
@@ -176,6 +182,198 @@ function notify(title: string, body: string) {
   return { shown: true };
 }
 
+// ---------- mouse and keyboard ----------
+
+/** Wait after an action so the screen has changed before the screenshot that shows the result. */
+const SETTLE_MS = 450;
+/** Tell the user at most this often that a Bot is using the mouse and keyboard. */
+const NOTICE_EVERY_MS = 10 * 60_000;
+let lastNotice = 0;
+
+function noticeScreenControl() {
+  if (Date.now() - lastNotice < NOTICE_EVERY_MS || !Notification.isSupported()) return;
+  lastNotice = Date.now();
+  new Notification({ title: 'Crewbot', body: 'A Bot is using your mouse and keyboard, as you allowed. To stop it at once, turn off “Let Bots use this PC” in the Crewbot tray menu.' }).show();
+}
+
+/** The frame a Bot's coordinates are in: the screenshot of the primary display. */
+const frame = () => { const d = screen.getPrimaryDisplay(); return shotSize(d.size.width, d.size.height); };
+
+async function screenAction(req: PcRequest) {
+  const f = frame();
+  const at = (x?: number, y?: number) => toFraction(Number(x), Number(y), f);
+  noticeScreenControl();
+  // Keys and the wheel go to the window in front. When that is Crewbot itself (the summon bar or the chat),
+  // bring back the window the user was working in first, so nothing is typed into Crewbot.
+  if (req.action === 'type' || req.action === 'key' || req.action === 'drag' || req.action === 'scroll') {
+    await uia.activate().catch(() => { /* no other window known: leave focus as it is */ });
+  }
+  let did: string;
+  switch (req.action) {
+    case 'click': {
+      const p = at(req.x, req.y);
+      await input.click(p.fx, p.fy, req.button ?? 'left', req.double ? 2 : 1);
+      did = `${req.double ? 'Double-clicked' : req.button === 'right' ? 'Right-clicked' : req.button === 'middle' ? 'Middle-clicked' : 'Clicked'} at (${req.x}, ${req.y}).`;
+      break;
+    }
+    case 'move': {
+      const p = at(req.x, req.y);
+      await input.move(p.fx, p.fy);
+      did = `Moved the mouse to (${req.x}, ${req.y}).`;
+      break;
+    }
+    case 'drag': {
+      const a = at(req.x, req.y);
+      const b = at(req.toX, req.toY);
+      await input.drag(a.fx, a.fy, b.fx, b.fy);
+      did = `Dragged from (${req.x}, ${req.y}) to (${req.toX}, ${req.toY}).`;
+      break;
+    }
+    case 'scroll': {
+      const p = at(req.x, req.y);
+      await input.scroll(p.fx, p.fy, req.direction ?? 'down', req.amount ?? 3);
+      did = `Scrolled ${req.direction} ${req.amount ?? 3} at (${req.x}, ${req.y}).`;
+      break;
+    }
+    case 'type':
+      did = `Typed ${await input.type(req.text ?? '')} characters.`;
+      break;
+    case 'key':
+      await input.keys(req.vks ?? []);
+      did = 'Pressed the keys.';
+      break;
+    default:
+      throw new PcError('Unknown action.');
+  }
+  await new Promise((r) => setTimeout(r, SETTLE_MS));
+  return { did, ...(await screenshot()) };
+}
+
+// ---------- windows by their controls, and pointing ----------
+
+/** A box from UI Automation (fractions of the screen) in screenshot pixels, or null when it isn't on the primary screen. */
+function toShot(box: FracBox) {
+  if (!box) return null;
+  const f = frame();
+  const [x, y, w, h] = [box[0] * f.width, box[1] * f.height, box[2] * f.width, box[3] * f.height].map(Math.round);
+  if (x + w <= 0 || y + h <= 0 || x >= f.width || y >= f.height) return null;
+  return [x, y, w, h];
+}
+
+async function readWindow() {
+  const w = await uia.read();
+  const controls = w.controls.map(({ box, ...c }) => {
+    const at = toShot(box);
+    return at ? { ...c, at } : c;
+  });
+  const f = frame();
+  return {
+    app: w.app, window: w.title, controls,
+    ...(w.moreControls ? { moreControls: `${w.moreControls} more controls not listed` } : {}),
+    text: w.text, ...(w.textOutOfView ? { textOutOfView: w.textOutOfView } : {}),
+    note: `at is [x, y, width, height] in pixels of a ${f.width}x${f.height} screenshot. Use click_control {id} or click_text and fill rather than x, y.`,
+  };
+}
+
+/** Click a control UI Automation couldn't press: bring its window forward and click the middle of it. */
+async function clickBox(box: FracBox, name: string) {
+  if (!box || box[2] <= 0 || box[3] <= 0) throw new PcError(`“${name}” has no place on the screen to click. Try read_window, or a screenshot and click.`);
+  await uia.activate();
+  await input.click(Math.min(0.9999, box[0] + box[2] / 2), Math.min(0.9999, box[1] + box[3] / 2), 'left', 1);
+}
+
+async function windowAction(req: PcRequest) {
+  noticeScreenControl();
+  let did: string;
+  if (req.action === 'fill') {
+    const r = await uia.fill(req.field ?? '', req.text ?? '');
+    if (r.how === 'focus') {
+      await uia.activate();
+      if (r.box) await clickBox(r.box, r.name);
+      await input.keys([0x11, 0x41]); // ctrl+a: replace what's there
+      if (req.text) await input.type(req.text);
+      else await input.keys([0x2e]); // Delete
+    }
+    did = `Filled “${r.name}”.`;
+  } else {
+    const r = req.action === 'click_control' ? await uia.clickId(req.id ?? 0) : await uia.clickText(req.text ?? '', req.near);
+    if (r.how === 'mouse') await clickBox(r.box, r.name);
+    did = `${r.how === 'toggled' ? 'Toggled' : r.how === 'selected' ? 'Selected' : r.how === 'opened' ? 'Opened' : 'Clicked'} “${r.name}”.`;
+  }
+  await new Promise((r) => setTimeout(r, SETTLE_MS));
+  return { did, ...(await screenshot()) };
+}
+
+async function show(req: PcRequest) {
+  const f = frame();
+  const marks: OverlayMark[] = [];
+  const missing: string[] = [];
+  for (const m of req.marks ?? []) {
+    let box: [number, number, number, number];
+    if (m.text) {
+      const found = await uia.locate(m.text).catch(() => null);
+      if (!found?.box) { missing.push(m.text); continue; }
+      box = found.box;
+    } else {
+      toFraction(Number(m.x), Number(m.y), f); // throws when off the picture
+      box = [Number(m.x) / f.width, Number(m.y) / f.height, (m.w ?? 0) / f.width, (m.h ?? 0) / f.height];
+    }
+    marks.push({ kind: m.kind, box, ...(m.label ? { label: m.label } : {}) });
+  }
+  if (!marks.length) throw new PcError(`Couldn’t find ${missing.map((t) => `“${t}”`).join(', ')} on the screen. Use read_window or a screenshot to see what's there.`);
+  await overlay.show(marks, req.say, req.seconds ?? 15);
+  return { shown: marks.length, ...(missing.length ? { notFound: missing } : {}), seconds: req.seconds ?? 15 };
+}
+
+async function cursor() {
+  const c = await input.cursor();
+  const f = frame();
+  // The helper works in real pixels; give the Bot screenshot pixels.
+  return { x: Math.floor((c.x / c.width) * f.width), y: Math.floor((c.y / c.height) * f.height), screenshotSize: `${f.width}x${f.height}` };
+}
+
+// ---------- hardware ----------
+
+/** Connected devices by kind, plus removable drives. Read only. */
+const DEVICES_PS = String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$classes = 'Camera','Image','USB','Media','AudioEndpoint','Printer','DiskDrive','Keyboard','Mouse','Bluetooth','Monitor','HIDClass'
+$d = Get-PnpDevice -PresentOnly -Class $classes -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName } | Select-Object Class, FriendlyName, Status
+$v = Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter } | Select-Object DriveLetter, FileSystemLabel, Size, SizeRemaining
+@{ devices = @($d); drives = @($v) } | ConvertTo-Json -Compress -Depth 4
+`;
+
+const KIND: Record<string, string> = {
+  Camera: 'cameras', Image: 'cameras', USB: 'usb', Media: 'audio', AudioEndpoint: 'audio', Printer: 'printers', DiskDrive: 'disks',
+  Keyboard: 'keyboards', Mouse: 'mice', Bluetooth: 'bluetooth', Monitor: 'monitors', HIDClass: 'input devices',
+};
+/** USB plumbing that every PC has and that tells the user nothing. */
+const NOISE = /root hub|host controller|composite device|generic usb hub|usb hub|hid-compliant (vendor|consumer|system)|bluetooth (le )?enumerator|microsoft bluetooth|rfcomm|generic pnp monitor/i;
+
+async function devices() {
+  const r = await ps(DEVICES_PS, undefined, 60_000);
+  if (r.code !== 0) throw new PcError(`Couldn’t list the devices: ${psError(r)}`);
+  let raw: any;
+  try { raw = JSON.parse(r.out || '{}'); } catch { throw new PcError('Couldn’t read the list of devices.'); }
+  const out: Record<string, string[]> = {};
+  for (const dev of [raw?.devices ?? []].flat()) {
+    const name = String(dev?.FriendlyName ?? '').trim();
+    if (!name || NOISE.test(name)) continue;
+    const kind = KIND[String(dev?.Class)] ?? 'other';
+    const label = dev?.Status && dev.Status !== 'OK' ? `${name} (${dev.Status})` : name;
+    if (!(out[kind] ??= []).includes(label)) out[kind].push(label);
+  }
+  const gb = (n: unknown) => Math.round((Number(n) || 0) / 1e9 * 10) / 10;
+  const drives = [raw?.drives ?? []].flat().map((v: any) => ({ drive: `${v.DriveLetter}:\\`, label: v.FileSystemLabel || '', sizeGb: gb(v.Size), freeGb: gb(v.SizeRemaining) }));
+  return { ...out, removableDrives: drives, note: 'Files on a removable drive can be opened with open {path}, e.g. E:\\photo.jpg.' };
+}
+
+async function camera(want?: string) {
+  const shot = await takePhoto(want ?? '');
+  if (Notification.isSupported()) new Notification({ title: 'Crewbot', body: `A Bot took a photo with ${shot.camera}, as you allowed.` }).show();
+  return shot;
+}
+
 // ---------- power ----------
 
 /** Run a power action a moment after answering, so the Bot gets its result before the connection drops. */
@@ -224,6 +422,30 @@ export async function runPcAction(req: PcRequest, info: { hosting: boolean }): P
     case 'restart':
     case 'shutdown':
       return power(req.action);
+    case 'click':
+    case 'move':
+    case 'drag':
+    case 'scroll':
+    case 'type':
+    case 'key':
+      return screenAction(req);
+    case 'cursor':
+      return cursor();
+    case 'devices':
+      return devices();
+    case 'camera':
+      return camera(req.camera);
+    case 'read_window':
+      return readWindow();
+    case 'click_text':
+    case 'click_control':
+    case 'fill':
+      return windowAction(req);
+    case 'show':
+      return show(req);
+    case 'clear':
+      await overlay.clear();
+      return { cleared: true };
     case 'cancel_shutdown': {
       const r = await run('shutdown.exe', ['/a']);
       return r.code === 0 ? { cancelled: true } : { cancelled: false, note: 'No restart or shutdown was waiting.' };

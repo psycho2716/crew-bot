@@ -1,3 +1,4 @@
+import { PC_CAMERA_KEY, PC_SCREEN_KEY } from './box/pc-core.js';
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { db, now } from './db.js';
@@ -278,6 +279,9 @@ function filesOf(msg: any): { fileId: string; name: string; mime: string; size?:
   return out;
 }
 
+/** Approvals that never become a standing rule, so Telegram offers no "Always allow" for them. */
+const ONCE_ONLY = new Set([PC_SCREEN_KEY, PC_CAMERA_KEY]);
+
 async function seqForTgMessage(userId: string, bot: any, tgMessageId: number): Promise<number | undefined> {
   const r = await db.prepare('SELECT seq FROM telegram_sent WHERE user_id=? AND bot_id=? AND generation=? AND tg_message_id=?').get(userId, bot.id, bot.generation, tgMessageId) as any;
   return r?.seq;
@@ -405,7 +409,8 @@ async function onEvent(userId: string, ev: ServerEvent) {
   const botId = ev.type === 'rows' ? ev.botId : ev.state.botId;
   if (ev.type === 'live') {
     const t = typing.get(userId);
-    if (t?.botId === botId && (!ev.state.isRunning || ev.state.awaiting)) stopTyping(userId);
+    // A message still waiting in the queue keeps "typing…" on.
+    if (t?.botId === botId && ((!ev.state.isRunning && !ev.state.queued) || ev.state.awaiting)) stopTyping(userId);
     return;
   }
   // Cheap filter first: only users with a linked chat, only the primary Bot.
@@ -449,7 +454,7 @@ async function handleCard(userId: string, row: Row, c: CardBody) {
   if (c.card === 'approval') {
     out = {
       text: `**${c.title}**${c.detail ? `\n${c.detail}` : ''}`,
-      keyboard: [[{ text: 'Allow', data: `ap:${c.approvalId}:a` }, ...(c.speakerGate ? [] : [{ text: 'Always allow', data: `ap:${c.approvalId}:A` }])], [{ text: 'Deny', data: `ap:${c.approvalId}:d` }]],
+      keyboard: [[{ text: 'Allow', data: `ap:${c.approvalId}:a` }, ...(c.speakerGate || ONCE_ONLY.has(String(c.tool ?? '')) ? [] : [{ text: 'Always allow', data: `ap:${c.approvalId}:A` }])], [{ text: 'Deny', data: `ap:${c.approvalId}:d` }]],
       ref,
     };
   } else if (c.card === 'draft') {

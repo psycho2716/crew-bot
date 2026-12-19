@@ -144,6 +144,9 @@
 .task-row__meta { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
 .task-chip { flex-shrink: 0; height: 20px; padding: 0 8px; border-radius: var(--radius-full); font-size: 11px; font-weight: 500; line-height: 20px; white-space: nowrap; background: var(--color-bg-tertiary); color: var(--color-text-secondary); }
 .task-chip.is-needs_input { background: var(--color-warn-bg); color: var(--color-warn-text); }
+.task-chip.is-failed { background: var(--color-danger-bg, rgba(214,69,69,.14)); color: var(--color-danger-text, var(--color-danger, #e06c6c)); }
+.task-row__check.is-failed .task-row__ring { border-color: var(--color-danger, #d64545); border-style: solid; opacity: 0.9; }
+.task-row__retry { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
 .task-chip.is-working { background: var(--color-success-bg); color: var(--color-success-text); }
 
 /* ---------- Tasks view (main column) ---------- */
@@ -226,7 +229,6 @@
 .provider-vision { padding: 0; }
 .provider-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .provider-default-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--color-accent, #f97316); border: 1px solid currentColor; vertical-align: 1px; }
-.extra-provider__slug { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 6px; }
 .spend-now { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--color-text-secondary); margin: 8px 0; }
 .spend-now b { color: var(--color-text-primary, inherit); font-variant-numeric: tabular-nums; margin-left: 4px; }
 .spend-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 12px 0; }
@@ -393,6 +395,8 @@
 @media (max-width: 760px) { .auto-tiers { grid-template-columns: 1fr; } }
 
 /* "(free)" tag after a model name */
+/* Free models: the name itself is green (no "(free)" tag). */
+.free-name, .model-combo__input.is-free { color: var(--color-success-text); }
 .free-tag { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--color-success-text); white-space: nowrap; }
 .model-combo__item .free-tag { float: right; }
 .model-combo__free { position: absolute; top: 50%; right: 32px; transform: translateY(-50%); pointer-events: none; }

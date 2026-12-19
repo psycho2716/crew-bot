@@ -10,13 +10,26 @@ const same = (a: Reaction, b: Reaction) => a.by === b.by && (a.by === 'user' || 
 /** Turn your reaction with this emoji on or off. */
 export async function toggleUserReaction(botId: string, seq: number, emoji: string): Promise<Row | null> {
   const row = await getRow(botId, seq);
-  if (!row || row.body.type !== 'message' || row.body.streaming) return null;
+  if (!row || row.body.type !== 'message' || row.body.streaming || row.body.deleted) return null;
   const b = row.body as MessageBody;
   const mine: Reaction = { emoji, by: 'user', name: 'You' };
   const list = b.reactions ?? [];
   const has = list.some((r) => same(r, mine) && r.emoji === emoji);
   const next = has ? list.filter((r) => !(same(r, mine) && r.emoji === emoji)) : [...list, mine];
   return await updateRow(botId, seq, { ...b, reactions: next });
+}
+
+/**
+ * Delete a message from the chat. The row stays as an empty marker (rather than being removed) so every open
+ * device gets the change through the usual row updates and hides it. What the Bot already read stays in its
+ * conversation history: this clears the chat, not the Bot's memory of it.
+ */
+export async function deleteMessage(botId: string, seq: number): Promise<Row | null> {
+  const row = await getRow(botId, seq);
+  if (!row || row.body.type !== 'message' || row.body.streaming) return null;
+  const b = row.body as MessageBody;
+  const marker: MessageBody = { type: 'message', role: b.role, text: '', deleted: true, ...(b.from ? { from: b.from } : {}) };
+  return await updateRow(botId, seq, marker);
 }
 
 /** A Bot reacts to a message; it keeps one reaction per message, so a new one replaces its last. */

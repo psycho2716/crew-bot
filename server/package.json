@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:import-sqlite": "tsx --env-file=../.env scripts/import-sqlite.ts",
     "db:migrate-to-supabase": "tsx --env-file=../.env scripts/migrate-to-supabase.ts",
-    "test": "node --import tsx --test test/telegram.test.ts test/telegram-guard.test.ts test/multitask.test.ts test/bot-message.test.ts test/app-permissions.test.ts test/smarter-bots.test.ts test/builtin-access.test.ts test/handoffs.test.ts test/privacy-links.test.ts test/supabase-auth.test.ts test/computer-host.test.ts test/voiceprint.test.ts test/secret-card.test.ts test/vision-helper.test.ts test/mcp.test.ts test/extra-providers.test.ts test/budget.test.ts test/share-bot.test.ts test/pc-control.test.ts"
+    "test": "node --import tsx --test test/telegram.test.ts test/telegram-guard.test.ts test/multitask.test.ts test/bot-message.test.ts test/app-permissions.test.ts test/smarter-bots.test.ts test/builtin-access.test.ts test/handoffs.test.ts test/privacy-links.test.ts test/supabase-auth.test.ts test/computer-host.test.ts test/voiceprint.test.ts test/secret-card.test.ts test/vision-helper.test.ts test/mcp.test.ts test/extra-providers.test.ts test/budget.test.ts test/share-bot.test.ts test/pc-control.test.ts test/model-give-up.test.ts test/queued-turns.test.ts test/delete-message.test.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",

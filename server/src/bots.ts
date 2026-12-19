@@ -4,7 +4,7 @@ import { hub } from './lib/hub.js';
 import { getBot } from './store.js';
 import type { AvatarColor, AvatarShape } from './types.js';
 
-export const SHAPES: AvatarShape[] = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star', 'circle', 'comm', 'cyber'];
+export const SHAPES: AvatarShape[] = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star', 'circle', 'comm', 'cyber', 'diamond', 'chat', 'crown', 'gear'];
 /** The bot faces new Bots are given (the picker's set). Older names stay valid for existing Bots. */
 const PICK_SHAPES: AvatarShape[] = ['capsule', 'circle', 'square', 'hex', 'wedge', 'shield', 'comm', 'cyber', 'blob', 'dome', 'star'];
 export const COLORS: AvatarColor[] = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'];

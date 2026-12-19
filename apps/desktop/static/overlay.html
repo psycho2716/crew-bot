@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+  <title>Crewbot pointer</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+    svg { position: fixed; inset: 0; width: 100%; height: 100%; }
+    .mark { fill: none; stroke: #ff8a3d; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 6px rgba(255, 138, 61, .55)); }
+    .draw { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw .55s ease-out forwards; }
+    .pulse { fill: rgba(255, 138, 61, .35); stroke: none; transform-box: fill-box; transform-origin: center; animation: pulse 1.4s ease-out infinite; }
+    .dot { fill: #ff8a3d; stroke: #fff; stroke-width: 2; }
+    .label, .caption {
+      position: fixed; max-width: 360px; padding: 6px 12px; border-radius: 999px; background: #1d1d1f; color: #fff;
+      font: 600 14px/1.35 "Segoe UI", system-ui, sans-serif; box-shadow: 0 4px 18px rgba(0, 0, 0, .35); border: 2px solid #ff8a3d;
+      opacity: 0; animation: fade .3s ease-out .35s forwards; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .caption { left: 50%; bottom: 72px; transform: translateX(-50%); max-width: 70vw; white-space: normal; text-align: center; border-radius: 16px; font-size: 16px; }
+    .out { transition: opacity .4s; opacity: 0 !important; }
+    @keyframes draw { to { stroke-dashoffset: 0; } }
+    @keyframes pulse { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
+    @keyframes fade { to { opacity: 1; } }
+  </style>
+</head>
+<!-- A click-through layer over the whole screen where a Bot points at things (apps/desktop/src/pc-overlay.ts). -->
+<body>
+  <svg id="marks" xmlns="http://www.w3.org/2000/svg"></svg>
+  <div id="notes"></div>
+  <script src="overlay.js"></script>
+</body>
+</html>

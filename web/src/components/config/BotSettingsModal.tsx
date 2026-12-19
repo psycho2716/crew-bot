@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AvatarColor, AvatarShape, Bot, Memory, Routine, Skill } from '@shared/types';
-import { BotAvatar, BotAvatarFor, GroupAvatar, PICKER_SHAPES } from '../../avatar/BotAvatar';
+import { BotAvatar, BotAvatarFor, GroupAvatar, PICKER_SHAPES, pickerRows } from '../../avatar/BotAvatar';
 import { CostumeAvatar, HALLOWEEN_COSTUMES, costumeFor, useCostumePicks, useDressedUp } from '../../avatar/CostumeAvatar';
 import { COLOR_ORDER, botVars, palette } from '../../lib/colors';
 import { configApi, type BotSettingsBundle } from '../../lib/configApi';
@@ -277,7 +277,7 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   );
 }
 
-const SHAPE_ROWS = [PICKER_SHAPES.slice(0, 6), PICKER_SHAPES.slice(6)];
+const SHAPE_ROWS = pickerRows(PICKER_SHAPES);
 
 /** For apps with several connected accounts: which one this Bot acts as. Hidden when there are none. */
 function BotAccounts({ bot }: { bot: Bot }) {

@@ -6,7 +6,8 @@ import { elapsed } from '../lib/time';
 import { useStore } from '../store';
 
 /** The single live "activity line": avatar mark + shimmering phrase + elapsed time. */
-export function ActivityLine({ bot, live, rows }: { bot: Bot; live: LiveState; rows: Row[] }) {
+/** `queued`: the message is waiting for the Bot to finish earlier work, or still being sent. */
+export function ActivityLine({ bot, live, rows, queued = false }: { bot: Bot; live: LiveState; rows: Row[]; queued?: boolean }) {
   const actor = useStore((s) => (live.actorBotId ? s.bots.find((b) => b.id === live.actorBotId) : undefined));
   const mark = actor ?? bot;
   const [now, setNow] = useState(Date.now());
@@ -16,8 +17,8 @@ export function ActivityLine({ bot, live, rows }: { bot: Bot; live: LiveState; r
   }, []);
   const since = live.startedAt ?? live.activity?.since ?? live.awaiting?.since ?? now;
   const tick = Math.floor((now - (live.activity?.since ?? since)) / 6000);
-  const phrase = activityPhrase(live, rows, tick);
-  const waiting = !live.isRunning && (live.awaiting || live.activity?.kind === 'waiting_for_you');
+  const phrase = queued ? (live.queued ? 'Finishing up, then on to your message' : 'Sending') : activityPhrase(live, rows, tick);
+  const waiting = !queued && !live.isRunning && (live.awaiting || live.activity?.kind === 'waiting_for_you');
   return (
     <div className={`activity-line${waiting ? ' is-waiting' : ''}`} role="status" aria-live="polite">
       <span className="activity-line__mark"><BotAvatarFor bot={mark} size={20} /></span>

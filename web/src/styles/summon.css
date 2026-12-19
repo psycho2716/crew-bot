@@ -1,0 +1,39 @@
+/* The desktop's floating summon bar (web/src/summon). The window is transparent: only the bar and its panel show. */
+html.is-summon, html.is-summon body, html.is-summon #root { background: transparent; height: auto; overflow: hidden; }
+
+.summon { display: flex; flex-direction: column; gap: 8px; padding: 1px; }
+
+.summon__panel {
+  max-height: 440px; overflow-y: auto; padding: 14px 16px; border-radius: var(--radius-card);
+  background: var(--color-bg-pane); border: 0.5px solid var(--color-border-tertiary);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22);
+  animation: summon-in 180ms var(--ease-out);
+}
+.summon__status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-secondary); }
+.summon__status + .summon__reply { margin-top: 8px; }
+.summon__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent, #ff8a3d); animation: summon-pulse 1.2s ease-in-out infinite; }
+.summon__reply { font-size: 14px; line-height: 21px; }
+.summon__approval { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--color-border-tertiary); }
+.summon__approval-title { flex: 1; font-size: 13px; font-weight: 600; }
+.summon__btn { padding: 5px 12px; border-radius: var(--radius-full); font-size: 13px; font-weight: 600; background: var(--color-bg-tertiary); }
+.summon__btn.is-primary { background: var(--color-ink); color: var(--color-bg-pane); }
+.summon__error { margin-top: 8px; font-size: 13px; color: var(--color-danger-text); }
+
+.summon__bar {
+  display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 8px 0 12px; border-radius: var(--radius-full);
+  background: var(--color-bg-pane); border: 0.5px solid var(--color-border-tertiary);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.25);
+  transition: box-shadow 160ms var(--ease-out);
+}
+.summon__bar.is-listening { box-shadow: 0 0 0 2px var(--color-accent, #ff8a3d), 0 10px 32px rgba(0, 0, 0, 0.25); }
+.summon__input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; font-size: 15px; }
+.summon__input::placeholder { color: var(--color-text-tertiary); }
+.summon__hint { flex: 1; font-size: 14px; color: var(--color-text-secondary); }
+.summon__avatar-gap { width: 28px; }
+.summon__icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: var(--radius-full); color: var(--color-text-secondary); }
+.summon__icon:hover:not(:disabled) { background: var(--color-bg-tertiary); color: var(--color-ink); }
+.summon__icon.is-on { background: var(--color-accent, #ff8a3d); color: #fff; }
+
+@keyframes summon-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes summon-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .summon__panel, .summon__dot { animation: none; } }

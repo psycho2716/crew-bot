@@ -3,7 +3,8 @@
 export type AvatarShape =
   | 'blob' | 'pebble' | 'bean' | 'egg' | 'squircle' | 'tablet' | 'capsule' | 'cylinder' | 'hex'
   | 'gem' | 'crystal' | 'wedge' | 'shield' | 'dome' | 'arch' | 'cloud' | 'teardrop' | 'leaf'
-  | 'square' | 'sparkle' | 'clover' | 'flower' | 'heart' | 'house' | 'star' | 'circle' | 'comm' | 'cyber';
+  | 'square' | 'sparkle' | 'clover' | 'flower' | 'heart' | 'house' | 'star' | 'circle' | 'comm' | 'cyber'
+  | 'diamond' | 'chat' | 'crown' | 'gear';
 
 export type AvatarColor =
   | 'black' | 'brown' | 'red' | 'orange' | 'yellow' | 'green' | 'cyan' | 'blue' | 'violet' | 'magenta' | 'gray';
@@ -96,6 +97,8 @@ export interface MessageBody {
   hidden?: HiddenRef[];
   /** Voice ID result for a spoken message to the primary Bot (only when the account has a voiceprint). */
   speaker?: { status: 'verified' | 'unverified' | 'unknown'; source: 'dictation' | 'call' | 'telegram' };
+  /** The user deleted this message: its words and files are gone and the chat no longer shows it. */
+  deleted?: boolean;
 }
 
 /** A detail kept private: the saved key's name and what kind of thing it was ("password"). */
@@ -261,6 +264,8 @@ export interface LiveState {
   startedAt: number | null;
   /** When this state is a group chat, the member who is actually working. */
   actorBotId?: string | null;
+  /** Turns waiting in this Bot's queue behind the current work, so the chat can show it's on its way. */
+  queued?: number;
 }
 
 export interface Routine {
@@ -268,7 +273,7 @@ export interface Routine {
   enabled: boolean; nextRunAt: number | null; lastRunAt: number | null; description: string;
 }
 
-export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number }
+export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'failed' | 'done'; note: string; updatedAt: number }
 
 export interface Memory { id: string; botId: string; text: string; createdAt: number; source?: 'chat' | 'learned' }
 

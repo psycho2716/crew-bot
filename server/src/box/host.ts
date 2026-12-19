@@ -124,6 +124,11 @@ export function pcUnavailable(userId: string): string | null {
   return null;
 }
 
+/** The user's connected desktop app says it can do `cap` (newer actions are listed as capabilities). */
+export function pcHasCap(userId: string, cap: string): boolean {
+  return !!hosts.get(userId)?.caps.includes(cap);
+}
+
 /** Run one PC action (already checked with checkPcRequest) on the user's connected desktop app. */
 export function callPc(userId: string, req: unknown, timeoutMs = 90_000): Promise<{ device: string; value: any }> {
   const why = pcUnavailable(userId);

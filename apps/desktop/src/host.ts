@@ -2,7 +2,7 @@ import net from 'node:net';
 import os from 'node:os';
 import WebSocket from 'ws';
 import { boxNameFor, DOCKER_PREFIX, DockerError, makeDocker, type DockerBackend } from '../../../server/src/box/docker-core';
-import { checkPcRequest, type PcRequest } from '../../../server/src/box/pc-core';
+import { PC_SCREEN_CAP, PC_SUMMON_CAP, checkPcRequest, type PcRequest } from '../../../server/src/box/pc-core';
 
 /**
  * Computer Host: runs the user's Bot computers in Docker on this PC for a Crewbot server in the cloud.
@@ -108,7 +108,7 @@ export function startComputerHost(opts: HostOptions) {
     ws = sock;
     const force = forceNext;
     forceNext = false;
-    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', device: os.hostname(), version: opts.version, docker, force, hosting: opts.hosting(), caps: ['pc'], pc: opts.pcEnabled() })));
+    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', device: os.hostname(), version: opts.version, docker, force, hosting: opts.hosting(), caps: ['pc', PC_SCREEN_CAP, PC_SUMMON_CAP], pc: opts.pcEnabled() })));
     sock.on('message', (data, isBinary) => { if (!isBinary) void onMessage(sock, data.toString()); });
     sock.on('unexpected-response', (_req, res) => {
       if (res.statusCode === 401) setState({ kind: 'signed-out' });

@@ -113,6 +113,17 @@ test('a restart closes automatic tasks left working, and leaves the model\'s own
   assert.equal(await state('task_own'), 'working');
 });
 
+test('a request that failed before any task was made is listed as failed, with the error', async () => {
+  const { db } = await import('../src/db.ts');
+  const { createBot } = await import('../src/bots.ts');
+  const bot = await createBot('usr_vp', { name: 'Jared', label: 'Chief of Staff' });
+  const id = await autoTask.recordFailedTask('usr_vp', bot.id, 'Can you check the current weather today in Romblon?', "I hit an error and couldn't finish: 404 No endpoints found");
+  const row = await db.prepare('SELECT title, state, note FROM tasks WHERE id=?').get(id) as { title: string; state: string; note: string };
+  assert.equal(row.state, 'failed');
+  assert.match(row.title, /weather today in Romblon/);
+  assert.match(row.note, /404 No endpoints found/);
+});
+
 test('a reply to a Bot waiting on the user continues that task; private values never reach a title', async () => {
   const { db, now } = await import('../src/db.ts');
   const { createBot } = await import('../src/bots.ts');

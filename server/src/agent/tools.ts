@@ -21,7 +21,8 @@ import { fillSecrets, fillSecretsDeep, hideSecrets } from '../privacy.js';
 import { createRoom, postToRoom } from './rooms.js';
 import { listSkills } from './skills.js';
 import { APP_CONTROL, appControlPolicy, appControlSpec, isPrimaryBot, runAppControl } from './app-control.js';
-import { PC_CONTROL, pcControlPolicy, pcControlSpec, runPcControl } from './pc-control.js';
+import { PC_CONTROL, grantScreenControl, pcControlPolicy, pcControlSpec, runPcControl } from './pc-control.js';
+export { grantScreenControl };
 import { COLORS, MAX_BOTS, SHAPES, botCount, createBot } from '../bots.js';
 import { normalizeQuestionFields } from '../questions.js';
 import type { ActivityKind, SecretField } from '../types.js';
@@ -1246,9 +1247,9 @@ async function decisionForSlug(userId: string, slug: string, candidates: readonl
   return 'allow';
 }
 
-export async function policyFor(userId: string, toolName: string, args: any): Promise<{ decision: Decision; key: string; toolkit?: string; title: string }> {
+export async function policyFor(userId: string, toolName: string, args: any, botId?: string, opts?: { summoned?: boolean }): Promise<{ decision: Decision; key: string; toolkit?: string; title: string }> {
   if (toolName === APP_CONTROL) return await appControlPolicy(userId, args);
-  if (toolName === PC_CONTROL) return await pcControlPolicy(userId, args);
+  if (toolName === PC_CONTROL) return await pcControlPolicy(userId, args, botId, opts?.summoned);
   if (toolName === 'mcp_servers') return await mcpPolicy(userId, args);
   if (toolMap.has(toolName) || DISCOVERY_META_TOOLS.has(toolName)) return { decision: 'allow', key: toolName, title: toolName };
   let slugs = innerToolSlugs(toolName, args);

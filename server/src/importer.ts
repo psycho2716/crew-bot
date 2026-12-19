@@ -160,7 +160,7 @@ export function scrubSecrets(text: string): { text: string; found: number } {
   return { text: out, found };
 }
 
-const SHAPES = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star', 'circle', 'comm', 'cyber'];
+const SHAPES = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star', 'circle', 'comm', 'cyber', 'diamond', 'chat', 'crown', 'gear'];
 const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'];
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' ? v : v == null ? '' : typeof v === 'object' ? '' : String(v)).trim().slice(0, max);

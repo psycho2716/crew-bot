@@ -1,7 +1,7 @@
 import { appendRow, getLive, getRow, updateRow } from './store.js';
 import type { SpeakerCheck } from './voiceprint.js';
 import { protectMessage } from './privacy.js';
-import { enqueue, isBotBusy, withQuote, type Trigger } from './agent/loop.js';
+import { enqueue, isBotBusy, withQuote, type SummonContext, type Trigger } from './agent/loop.js';
 import { createSubagent, helperOf, resourceBotId } from './agent/subagents.js';
 import { saveSecret } from './vault.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
@@ -42,7 +42,7 @@ export async function replyRefFor(b: any, seq: unknown): Promise<ReplyRef | unde
 export async function deliverUserMessage(
   userId: string,
   b: any,
-  m: { text: string; attachments?: AttachmentRef[]; replySeq?: unknown; showPrivate?: boolean; channel: Channel; speaker?: SpeakerCheck | null },
+  m: { text: string; attachments?: AttachmentRef[]; replySeq?: unknown; showPrivate?: boolean; channel: Channel; speaker?: SpeakerCheck | null; summoned?: SummonContext },
   hooks?: Partial<DeliverHooks>,
 ): Promise<{ row: Row; hidden: number }> {
   const typed = m.text.trim();
@@ -55,7 +55,7 @@ export async function deliverUserMessage(
   const speaker = m.speaker && Number(b.is_primary) && m.speaker.enrolled ? m.speaker : undefined;
   const shown = speaker ? { speaker: { status: speaker.status, source: speaker.source } } : {};
   const row = await appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(hidden.length ? { hidden } : {}), ...shown });
-  const trigger = { type: 'user' as const, text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(speaker ? { speaker } : {}) };
+  const trigger = { type: 'user' as const, text, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(speaker ? { speaker } : {}), ...(m.summoned ? { summoned: m.summoned } : {}) };
   const start = hooks?.enqueue ?? enqueue;
   const spawn = hooks?.createSubagent ?? createSubagent;
   const busy = (hooks?.isBotBusy ?? isBotBusy)(b.id) || getLive(b.id).isRunning;

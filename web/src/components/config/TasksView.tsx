@@ -12,12 +12,12 @@ import './ui';
 
 type Filter = 'all' | 'open' | 'done';
 
-const STATE_LABEL: Record<Task['state'], string> = { working: 'Working on it', needs_input: 'Waiting on you', done: 'Done' };
+const STATE_LABEL: Record<Task['state'], string> = { working: 'Working on it', needs_input: 'Waiting on you', failed: 'Failed', done: 'Done' };
 
 function when(t: Task): string {
   const r = relativeShort(t.updatedAt);
   const ago = r === 'now' ? 'just now' : r === 'Yesterday' ? 'yesterday' : `${r} ago`;
-  return t.state === 'done' ? `Completed ${ago}` : t.state === 'needs_input' ? `Asked ${ago}` : `Updated ${ago}`;
+  return t.state === 'done' ? `Completed ${ago}` : t.state === 'needs_input' ? `Asked ${ago}` : t.state === 'failed' ? `Failed ${ago}` : `Updated ${ago}`;
 }
 
 /** One task: open its Bot's chat, tick it off, or manage it from the ⋯ menu. */
@@ -46,7 +46,8 @@ function TaskRow({ t, bot, showBot }: { t: Task; bot?: Bot; showBot: boolean }) 
   const name = bot?.name ?? 'the Bot';
   const items: MenuItem[] = [
     ...(bot ? [{ label: `Open ${name}’s chat`, icon: 'reply' as const, onSelect: open }] : []),
-    ...(bot && t.state !== 'working' ? [{ label: `Ask ${name} to continue`, icon: 'refresh' as const, sub: 'Sends a message in its chat', onSelect: () => void run(async () => { await configApi.continueTask(t.id); open(); }) }] : []),
+    ...(bot && t.state === 'failed' ? [{ label: 'Try again', icon: 'refresh' as const, sub: `Sends the request to ${name} again`, onSelect: () => void run(async () => { await configApi.retryTask(t.id); open(); }) }] : []),
+    ...(bot && t.state !== 'working' && t.state !== 'failed' ? [{ label: `Ask ${name} to continue`, icon: 'refresh' as const, sub: 'Sends a message in its chat', onSelect: () => void run(async () => { await configApi.continueTask(t.id); open(); }) }] : []),
     ...(t.state === 'working' ? [{ label: 'Stop working on it', icon: 'stop' as const, sub: `Stops ${name} and closes the task`, onSelect: () => void run(() => configApi.stopTask(t.id)) }] : []),
     t.state === 'done'
       ? { label: 'Reopen', icon: 'refresh' as const, onSelect: () => void toggleDone() }
@@ -81,6 +82,9 @@ function TaskRow({ t, bot, showBot }: { t: Task; bot?: Bot; showBot: boolean }) 
         {error && <span className="task-row__error">{error}</span>}
       </div>
       <span className={`task-chip is-${t.state}`}>{STATE_LABEL[t.state]}</span>
+      {t.state === 'failed' && bot && (
+        <button type="button" className="cfg-btn cfg-btn--secondary task-row__retry" disabled={busy} onClick={() => void run(async () => { await configApi.retryTask(t.id); open(); })}>Try again</button>
+      )}
       <span className="task-row__more">
         <button type="button" className="icon-btn task-row__menu" onClick={() => setMenu((m) => !m)} aria-label={`Manage “${t.title}”`} aria-haspopup="menu" aria-expanded={menu} disabled={busy}>
           <Icon name="more" size={16} opacity={0.7} />
@@ -103,7 +107,7 @@ function useTasks(botId?: string): Task[] | null {
 }
 
 function sortTasks(list: Task[]) {
-  const rank = { needs_input: 0, working: 1, done: 2 } as const;
+  const rank = { failed: 0, needs_input: 1, working: 2, done: 3 } as const;
   return [...list].sort((a, b) => rank[a.state] - rank[b.state] || b.updatedAt - a.updatedAt);
 }
 

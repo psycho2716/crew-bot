@@ -183,3 +183,135 @@ test('the same PC reconnecting with hosting turned off replaces its own old conn
   assert.equal(second.pcs.length, 1);
   await second.close();
 });
+
+test('screen actions: coordinates in screenshot pixels, keys by name, text capped', () => {
+  assert.deepEqual(pc.shotSize(1920, 1080), { width: 1600, height: 900 });
+  assert.deepEqual(pc.shotSize(1280, 720), { width: 1280, height: 720 });
+  assert.deepEqual(pc.toFraction(0, 0, { width: 1600, height: 900 }), { fx: 0.5 / 1600, fy: 0.5 / 900 });
+  assert.throws(() => pc.toFraction(1600, 10, { width: 1600, height: 900 }), /off the screen/);
+  assert.deepEqual(pc.parseKeys('ctrl+s'), [0x11, 0x53]);
+  assert.deepEqual(pc.parseKeys('Return'), [0x0d]);
+  assert.deepEqual(pc.parseKeys('alt+F4'), [0x12, 0x73]);
+  assert.deepEqual(pc.parseKeys('win+d'), [0x5b, 0x44]);
+  assert.throws(() => pc.parseKeys('ctrl+banana'), /Unknown key/);
+  assert.deepEqual(pc.checkPcRequest({ action: 'click', x: 10, y: 20 }), { action: 'click', x: 10, y: 20, button: 'left', double: false });
+  assert.deepEqual(pc.checkPcRequest({ action: 'key', keys: 'ctrl+l' }), { action: 'key', vks: [0x11, 0x4c] });
+  assert.deepEqual(pc.checkPcRequest({ action: 'type', text: 'a\r\nb' }), { action: 'type', text: 'a\nb' });
+  assert.throws(() => pc.checkPcRequest({ action: 'click', x: -1, y: 2 }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'click', x: 1.5, y: 2 }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'scroll', x: 1, y: 2, direction: 'sideways' }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'type', text: 'x'.repeat(pc.MAX_TYPE_CHARS + 1) }), /at most/);
+});
+
+test('mouse and keyboard ask once, then that Bot may use them for 30 minutes; the camera asks every time', async () => {
+  const { grantScreenControl } = await import('../src/agent/pc-control.js');
+  const h = await fakeHost(erin, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP] });
+  const p = await policyFor(erin.id, 'pc_control', { action: 'click', x: 1, y: 1 }, 'bot_a');
+  assert.equal(p.decision, 'ask');
+  assert.equal(p.key, pc.PC_SCREEN_KEY);
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'type', text: 'x' }, 'bot_a')).key, pc.PC_SCREEN_KEY, 'one key for all screen actions');
+  grantScreenControl('bot_a');
+  for (const action of ['click', 'move', 'drag', 'scroll', 'type', 'key']) {
+    assert.equal((await policyFor(erin.id, 'pc_control', { action }, 'bot_a')).decision, 'allow', action);
+  }
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'click' }, 'bot_b')).decision, 'ask', 'the grant is for one Bot');
+  grantScreenControl('bot_c', Date.now() - pc.SCREEN_GRANT_MS - 1);
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'click' }, 'bot_c')).decision, 'ask', 'grants run out');
+  await db.prepare("INSERT INTO policies(user_id,tool,mode) VALUES (?,?,'always_allow')").run(erin.id, pc.PC_SCREEN_KEY);
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'click' }, 'bot_b')).decision, 'ask', 'no standing rule for mouse and keyboard');
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'click' })).decision, 'ask', 'turns nobody sent always ask');
+  await db.prepare("INSERT INTO policies(user_id,tool,mode) VALUES (?,?,'always_allow')").run(erin.id, pc.PC_CAMERA_KEY);
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'camera' }, 'bot_a')).decision, 'ask', 'the camera always asks');
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'devices' }, 'bot_a')).decision, 'allow');
+  await h.close();
+});
+
+test('a click returns the fresh screenshot, and an old desktop app is told to update', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const old = await fakeHost(carol, { pc: true, caps: ['pc'] });
+  assert.match(parse(await runPcControl({ action: 'click', x: 1, y: 1 }, ctx(carol.id))).error, /0\.2\.9/);
+  assert.equal(old.pcs.length, 0);
+  await old.close();
+  const h = await fakeHost(carol, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP] }, () => ({ ok: true, value: { did: 'Clicked at (5, 6).', image: { $b64: jpeg.toString('base64') }, width: 1600, height: 900 } }));
+  const r = await runPcControl({ action: 'click', x: 5, y: 6 }, ctx(carol.id));
+  assert.ok(Array.isArray(r.output));
+  const [caption, image] = r.output as any[];
+  assert.match(caption.text, /^Clicked at \(5, 6\)\. The screen of the PC \(Home PC\) now, 1600x900px/);
+  assert.equal(image.image_url, `data:image/jpeg;base64,${jpeg.toString('base64')}`);
+  assert.deepEqual(h.pcs, [{ action: 'click', x: 5, y: 6, button: 'left', double: false }]);
+  await h.close();
+});
+
+test('the desktop app accepts the request the server checked, and nothing looser', () => {
+  for (const raw of [{ action: 'key', keys: 'ctrl+shift+t' }, { action: 'drag', x: 1, y: 2, to_x: 30, to_y: 40 }, { action: 'scroll', x: 5, y: 5, direction: 'up', amount: 4 }, { action: 'click', x: 3, y: 4, button: 'right', double: true }]) {
+    const once = pc.checkPcRequest(raw);
+    assert.deepEqual(pc.checkPcRequest(JSON.parse(JSON.stringify(once))), once, raw.action);
+  }
+  assert.throws(() => pc.checkPcRequest({ action: 'key', vks: [0x11, 0x07] }), /aren’t allowed/);
+  assert.throws(() => pc.checkPcRequest({ action: 'key', vks: [] }), /aren’t allowed/);
+  assert.throws(() => pc.checkPcRequest({ action: 'key', vks: [0x41, 0x41, 0x41, 0x41, 0x41, 0x41] }), /aren’t allowed/);
+  assert.throws(() => pc.checkPcRequest({ action: 'key', vks: ['0x41'] }), /aren’t allowed/);
+});
+
+test('typing a saved key on the PC asks every time, even during a grant', async () => {
+  const { grantScreenControl } = await import('../src/agent/pc-control.js');
+  const vault = await import('../src/vault.js');
+  const h = await fakeHost(erin, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP] });
+  await vault.saveSecret(erin.id, { botId: null, name: 'MAIL_PASSWORD', value: 'hunter2-sentinel' });
+  grantScreenControl('bot_s');
+  assert.equal((await policyFor(erin.id, 'pc_control', { action: 'type', text: 'hello' }, 'bot_s')).decision, 'allow');
+  const p = await policyFor(erin.id, 'pc_control', { action: 'type', text: 'pw: $MAIL_PASSWORD' }, 'bot_s');
+  assert.equal(p.decision, 'ask');
+  assert.equal(p.title, 'PC: type your saved key MAIL_PASSWORD on Home PC');
+  assert.ok(!p.title.includes('hunter2'), 'the card never shows the value');
+  await h.close();
+});
+
+test('a turn the user started from the desktop shortcut uses the screen without asking; saved keys, camera and power still ask', async () => {
+  const vault = await import('../src/vault.js');
+  const h = await fakeHost(dave, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP, pc.PC_SUMMON_CAP] });
+  await vault.saveSecret(dave.id, { botId: null, name: 'BANK_PIN', value: 'pin-sentinel' });
+  const ask = async (args: any, summoned: boolean) => (await policyFor(dave.id, 'pc_control', args, 'bot_sum', { summoned })).decision;
+  for (const args of [{ action: 'click', x: 1, y: 1 }, { action: 'type', text: 'hi' }, { action: 'click_text', text: 'Save' }, { action: 'click_control', id: 3 }, { action: 'fill', field: 'Name', text: 'Ada' }]) {
+    assert.equal(await ask(args, true), 'allow', `summoned ${args.action}`);
+    assert.equal(await ask(args, false), 'ask', `not summoned ${args.action}`);
+  }
+  assert.equal(await ask({ action: 'type', text: '$BANK_PIN' }, true), 'ask', 'typing a saved key asks even when summoned');
+  assert.equal(await ask({ action: 'fill', field: 'PIN', text: '$BANK_PIN' }, true), 'ask', 'filling a saved key asks even when summoned');
+  assert.equal(await ask({ action: 'camera' }, true), 'ask');
+  assert.equal(await ask({ action: 'lock' }, true), 'ask');
+  for (const action of ['read_window', 'show', 'clear']) assert.equal(await ask({ action, marks: [{ kind: 'point', x: 1, y: 1 }] }, false), 'allow', `${action} only looks or points`);
+  await h.close();
+});
+
+test('window actions and pointing are checked before they leave the server', () => {
+  assert.deepEqual(pc.checkPcRequest({ action: 'click_text', text: ' Save ', near: 'File' }), { action: 'click_text', text: 'Save', near: 'File' });
+  assert.deepEqual(pc.checkPcRequest({ action: 'click_control', id: 12 }), { action: 'click_control', id: 12 });
+  assert.throws(() => pc.checkPcRequest({ action: 'click_control', id: 0 }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'click_text', text: '' }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'fill', text: 'x' }), pc.PcError, 'fill needs a field');
+  assert.throws(() => pc.checkPcRequest({ action: 'fill', field: 'Bio', text: 'x'.repeat(pc.MAX_TYPE_CHARS + 1) }), /at most/);
+  const shown = pc.checkPcRequest({ action: 'show', marks: [{ kind: 'ring', text: 'Send', label: 'here' }, { kind: 'point', x: 5, y: 6 }], say: 'Click Send' });
+  assert.equal(shown.marks?.length, 2);
+  assert.equal(shown.seconds, 15);
+  assert.throws(() => pc.checkPcRequest({ action: 'show', marks: [] }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'show', marks: Array.from({ length: pc.MAX_MARKS + 1 }, () => ({ kind: 'point', x: 1, y: 1 })) }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'show', marks: [{ kind: 'scribble', x: 1, y: 1 }] }), pc.PcError);
+  assert.throws(() => pc.checkPcRequest({ action: 'show', marks: [{ kind: 'frame', x: 1, y: 1 }] }), pc.PcError, 'a frame needs a size');
+  for (const raw of [{ action: 'click_text', text: 'OK' }, { action: 'fill', field: 'Name', text: 'Ada' }, { action: 'show', marks: [{ kind: 'underline', x: 1, y: 2, w: 30, h: 4 }] }]) {
+    const once = pc.checkPcRequest(raw);
+    assert.deepEqual(pc.checkPcRequest(JSON.parse(JSON.stringify(once))), once, `desktop re-check: ${raw.action}`);
+  }
+});
+
+test('reading windows and pointing need desktop app 0.3.0', async () => {
+  const old = await fakeHost(carol, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP] });
+  assert.match(parse(await runPcControl({ action: 'read_window' }, ctx(carol.id))).error, /0\.3\.0/);
+  assert.equal(old.pcs.length, 0);
+  await old.close();
+  const h = await fakeHost(carol, { pc: true, caps: ['pc', pc.PC_SCREEN_CAP, pc.PC_SUMMON_CAP] }, () => ({ ok: true, value: { app: 'Notepad', controls: [{ id: 1, role: 'button', label: 'Save' }] } }));
+  const r = parse(await runPcControl({ action: 'read_window' }, ctx(carol.id)));
+  assert.equal(r.ok, true);
+  assert.equal(r.controls[0].label, 'Save');
+  await h.close();
+});

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { AvatarColor, AvatarShape, Bot } from '@shared/types';
-import { BotAvatar, PICKER_SHAPES } from '../../avatar/BotAvatar';
+import { BotAvatar, PICKER_SHAPES, pickerRows } from '../../avatar/BotAvatar';
 import { api } from '../../lib/api';
 import { COLOR_ORDER, palette } from '../../lib/colors';
 import { useStore } from '../../store';
@@ -8,7 +8,7 @@ import { Icon } from '../Icon';
 import { Modal } from './Modal';
 import { useConfigUI } from '../../configStore';
 
-const ROWS = [PICKER_SHAPES.slice(0, 6), PICKER_SHAPES.slice(6)];
+const ROWS = pickerRows(PICKER_SHAPES);
 const COLOR_ROWS = [COLOR_ORDER.slice(0, 6), COLOR_ORDER.slice(6)];
 
 export function CreateBotModal() {

@@ -10,7 +10,10 @@ export function shapeDef(shape: AvatarShape | string): ShapeDef {
 }
 
 /** Bot faces offered in the Create New Bot picker and in Bot settings. */
-export const PICKER_SHAPES: AvatarShape[] = ['capsule', 'circle', 'square', 'hex', 'wedge', 'shield', 'comm', 'cyber', 'blob', 'dome', 'star'];
+/** Picker rows: six faces per row. */
+export const pickerRows = <T,>(list: T[], per = 6): T[][] => Array.from({ length: Math.ceil(list.length / per) }, (_, i) => list.slice(i * per, i * per + per));
+
+export const PICKER_SHAPES: AvatarShape[] = ['capsule', 'circle', 'square', 'hex', 'wedge', 'shield', 'comm', 'cyber', 'blob', 'dome', 'star', 'cloud', 'diamond', 'chat', 'teardrop', 'crown', 'gear'];
 
 interface Props {
   shape: AvatarShape | string;

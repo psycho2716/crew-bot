@@ -62,7 +62,20 @@ export async function startAutoTask(userId: string, botId: string, request: stri
   return id;
 }
 
-export async function settleAutoTask(userId: string, botId: string, taskId: string, state: 'working' | 'needs_input' | 'done', note?: string) {
+/**
+ * A request whose turn failed before any task was made (say, the model call itself failed): list it as
+ * failed, so the user sees it in Tasks and can try it again.
+ */
+export async function recordFailedTask(userId: string, botId: string, request: string, error: string): Promise<string> {
+  const t = now();
+  const id = newId(AUTO_TASK_PREFIX);
+  await db.prepare("INSERT INTO tasks(id,bot_id,title,state,note,created_at,updated_at) VALUES (?,?,?,'failed',?,?,?)")
+    .run(id, botId, taskTitle(request), error.replace(/\s+/g, ' ').trim().slice(0, 200), t, t);
+  hub.emit(userId, { type: 'tasks', botId });
+  return id;
+}
+
+export async function settleAutoTask(userId: string, botId: string, taskId: string, state: 'working' | 'needs_input' | 'failed' | 'done', note?: string) {
   const clipped = note ? note.replace(/\s+/g, ' ').trim().slice(0, 200) : null;
   await db.prepare('UPDATE tasks SET state=?, note=COALESCE(?, note), updated_at=? WHERE id=? AND bot_id=?').run(state, clipped || null, now(), taskId, botId);
   hub.emit(userId, { type: 'tasks', botId });

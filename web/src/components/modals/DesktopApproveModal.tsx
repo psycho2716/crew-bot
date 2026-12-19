@@ -37,7 +37,7 @@ export function DesktopApproveModal() {
       <div className="modal__header"><div className="modal__title">Crewbot desktop app</div></div>
       <div className="desktop-approve__body">
         {state === 'done' ? (
-          <p>You’re signed in on the desktop app. You can close this tab and go back to it.</p>
+          <p>You’re signed in. The desktop app opens in a moment; you can close this tab.</p>
         ) : state === 'error' ? (
           <p className="card__error">{error}</p>
         ) : (

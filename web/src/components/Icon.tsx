@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import {
   ArrowDown, ArrowUp, AudioLines, AudioWaveform, BadgeCheck, Bookmark, Check, ChevronDown, ChevronRight, Circle, Clock,
   Copy, Ellipsis, FileText, Hash, LayoutGrid, MessageCircle, Mic, Monitor, PanelLeft, Paperclip, Plus, RotateCw,
-  Search, Share, Square, SquarePen, Star, X, GraduationCap, Settings, LogOut, UserRound, Download, Link2, Upload, Sun, Moon, Reply, SmilePlus, Lock, ChevronLeft, type LucideIcon,
+  Search, Share, Square, SquarePen, Star, X, GraduationCap, Settings, LogOut, UserRound, Download, Link2, Upload, Sun, Moon, Reply, SmilePlus, Lock, ChevronLeft, Trash2, type LucideIcon,
 } from 'lucide-react';
 
 export type IconName =
@@ -10,7 +10,7 @@ export type IconName =
   | 'composer_plus' | 'copy' | 'edit' | 'file' | 'mic' | 'paperclip' | 'plus' | 'record' | 'save'
   | 'search' | 'share' | 'sidebar' | 'slack' | 'star' | 'voice_a' | 'voice_b' | 'verified'
   | 'arrow_up' | 'stop' | 'more' | 'monitor' | 'refresh'
-  | 'teach' | 'settings' | 'logout' | 'user' | 'download' | 'link' | 'upload' | 'sun' | 'moon' | 'reply' | 'react' | 'lock' | 'chev_left';
+  | 'teach' | 'settings' | 'logout' | 'user' | 'download' | 'link' | 'upload' | 'sun' | 'moon' | 'reply' | 'react' | 'lock' | 'chev_left' | 'trash';
 
 /** Icon name → Lucide glyph (ISC, see THIRD_PARTY_NOTICES.md). `filled` paints the shape solid. */
 const ICONS: Record<IconName, { icon: LucideIcon; filled?: boolean }> = {
@@ -57,6 +57,7 @@ const ICONS: Record<IconName, { icon: LucideIcon; filled?: boolean }> = {
   react: { icon: SmilePlus },
   lock: { icon: Lock },
   chev_left: { icon: ChevronLeft },
+  trash: { icon: Trash2 },
 };
 
 interface Props { name: IconName; size?: number; opacity?: number; className?: string; style?: CSSProperties; color?: string }

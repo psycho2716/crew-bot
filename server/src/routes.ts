@@ -9,10 +9,10 @@ import { hub } from './lib/hub.js';
 import { addSharedBot, shareBot, sharedBotPreview, shareToken, unshareBot } from './share.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, userFromRequest, createWsTicket, type AuthVars } from './lib/auth.js';
 import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
-import { isEmoji, toggleUserReaction } from './reactions.js';
+import { deleteMessage, isEmoji, toggleUserReaction } from './reactions.js';
 import { deliverUserMessage, answerQuestionCard, saveSecretCard } from './messages.js';
 import { helperOf } from './agent/subagents.js';
-import { enqueue, interrupt, resolveApproval } from './agent/loop.js';
+import { enqueue, interrupt, resolveApproval, type SummonContext } from './agent/loop.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
 import { orgo } from './orgo.js';
 import { claimAttachments, deleteBotAttachments } from './attachments.js';
@@ -303,16 +303,36 @@ api.post('/bots/:id/messages/:seq/reactions', async (c) => {
   return c.json({ row });
 });
 
+/** Delete one message from the chat (yours or the Bot's). A reply still being written can't be deleted. */
+api.delete('/bots/:id/messages/:seq', async (c) => {
+  const b = await ownBot(c.get('user').id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const seq = Number(c.req.param('seq'));
+  if (!Number.isInteger(seq) || seq < 1) return c.json({ error: 'not found' }, 404);
+  const row = await deleteMessage(b.id, seq);
+  if (!row) return c.json({ error: 'That message can’t be deleted' }, 404);
+  return c.json({ row });
+});
+
+/** The window a desktop-shortcut message was sent over: short plain strings only (they reach the model). */
+function summonContext(raw: unknown): SummonContext | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const clean = (v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f"\[\]«»]/g, ' ').trim().slice(0, 120) : '');
+  const app = clean((raw as any).app), title = clean((raw as any).title);
+  return { ...(app ? { app } : {}), ...(title ? { title } : {}) };
+}
+
 api.post('/bots/:id/messages', async (c) => {
   const b = await ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const { text: rawText, attachments: ids, replyTo: replySeq, showPrivate, voiceCheck } = await c.req.json<{ text?: string; attachments?: string[]; replyTo?: number; showPrivate?: boolean; voiceCheck?: string }>();
+  const { text: rawText, attachments: ids, replyTo: replySeq, showPrivate, voiceCheck, summoned: rawSummon } = await c.req.json<{ text?: string; attachments?: string[]; replyTo?: number; showPrivate?: boolean; voiceCheck?: string; summoned?: unknown }>();
   const typed = String(rawText ?? '').trim();
   const attachments = await claimAttachments(c.get('user').id, b.id, ids);
   if (!typed && !attachments.length) return c.json({ error: 'empty' }, 400);
   // Only a check the server made and kept counts; the client sends just its one-time id.
   const speaker = takeCheck(c.get('user').id, voiceCheck);
-  const { row } = await deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web', speaker });
+  const summoned = summonContext(rawSummon);
+  const { row } = await deliverUserMessage(c.get('user').id, b, { text: typed, attachments, replySeq, showPrivate, channel: 'web', speaker, ...(summoned ? { summoned } : {}) });
   return c.json({ row });
 });
 
@@ -459,6 +479,19 @@ api.post('/tasks/:id/continue', async (c) => {
   const extra = String((await c.req.json<{ text?: string }>().catch(() => ({} as any))).text ?? '').trim().slice(0, 2000);
   const text = `Please continue this task: "${own.task.title}"${extra ? `\n${extra}` : ''}`;
   await deliverUserMessage(userId, own.bot, { text, channel: 'web' });
+  return c.json({ ok: true });
+});
+
+/** Try a failed task again: the same request goes back to its Bot, and the failed entry is replaced by the new attempt. */
+api.post('/tasks/:id/retry', async (c) => {
+  const userId = c.get('user').id;
+  const own = await ownTask(userId, c.req.param('id'));
+  if (!own?.bot) return c.json({ error: 'not found' }, 404);
+  if (own.task.state !== 'failed') return c.json({ error: 'Only a failed task can be tried again' }, 400);
+  await db.prepare('DELETE FROM tasks WHERE id=?').run(own.task.id);
+  hub.emit(userId, { type: 'tasks', botId: own.task.bot_id });
+  // The full request is already in the Bot's history; the title names which one.
+  await deliverUserMessage(userId, own.bot, { text: `Please try this again, it failed last time: "${own.task.title}"`, channel: 'web' });
   return c.json({ ok: true });
 });
 

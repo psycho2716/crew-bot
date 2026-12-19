@@ -9,7 +9,7 @@ export function ModelCombo({ id, value, options, placeholder, onChange, free, in
   value: string;
   options: string[];
   placeholder?: string;
-  /** Models that cost nothing (id -> why): shown with a "(free)" tag. */
+  /** Models that cost nothing (id -> why): their names are shown in green. */
   free?: Record<string, string>;
   /** What each model reads (missing = text only): shown as small labels. */
   inputs?: Record<string, string[]>;
@@ -62,8 +62,9 @@ export function ModelCombo({ id, value, options, placeholder, onChange, free, in
     <div className="model-combo" ref={wrap}>
       <input
         id={id}
-        className="text-input model-combo__input"
+        className={`text-input model-combo__input${free?.[value.trim()] ? ' is-free' : ''}`}
         value={value}
+        title={free?.[value.trim()] ? `Free: ${free[value.trim()]}` : undefined}
         placeholder={placeholder}
         spellCheck={false}
         autoComplete="off"
@@ -75,7 +76,6 @@ export function ModelCombo({ id, value, options, placeholder, onChange, free, in
         onKeyDown={onKey}
         onChange={(e) => { onChange(e.target.value); setQuery(e.target.value); setActive(0); if (options.length) setOpen(true); }}
       />
-      {free?.[value.trim()] && <span className="model-combo__free"><FreeTag why={free[value.trim()]} /></span>}
       {options.length > 0 && (
         <button type="button" className="model-combo__toggle" tabIndex={-1} aria-label={open ? 'Hide models' : 'Show all models'} onMouseDown={(e) => e.preventDefault()} onClick={() => (open ? close() : show())}>
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -92,7 +92,7 @@ export function ModelCombo({ id, value, options, placeholder, onChange, free, in
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setActive(i)}
               onClick={() => pick(m)}
-            >{m}{free?.[m] && <FreeTag why={free[m]} />}{inputs && <InputTags list={inputs[m]} />}</li>
+            ><ModelName name={m} why={free?.[m]} />{inputs && <InputTags list={inputs[m]} />}</li>
           )) : <li className="model-combo__empty">No listed model matches. You can still use what you typed.</li>}
         </ul>
       )}
@@ -112,7 +112,7 @@ export function InputTags({ list }: { list?: string[] }) {
   );
 }
 
-/** "(free)" after a model name; the tooltip says why it costs nothing. */
-export function FreeTag({ why }: { why: string }) {
-  return <span className="free-tag" title={`Free: ${why}`}>(free)</span>;
+/** A model name, in green when the model costs nothing; the tooltip says why. */
+export function ModelName({ name, why }: { name: string; why?: string }) {
+  return why ? <span className="free-name" title={`Free: ${why}`}>{name}</span> : <>{name}</>;
 }

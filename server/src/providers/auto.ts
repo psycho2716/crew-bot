@@ -326,12 +326,15 @@ export async function spendLimitsOn(userId: string): Promise<boolean> {
   return !!r?.enforced;
 }
 
-/** Every model to label "free" in model lists, with why: the user's list if they edited it, else the detected one. */
+/**
+ * Every model to label "free" in model lists, with why: the ones detected as free on every provider, plus any the
+ * user marked free. Taking a model off Auto's free list only changes what Auto uses; it is still free.
+ */
 export async function freeLabels(userId: string, p: ResolvedProvider): Promise<Record<string, string>> {
   const routing = await getRouting(userId);
   const { detected } = await freeModels(userId, p, routing);
-  if (!routing.freeList) return detected;
-  return Object.fromEntries(routing.freeList.map((m) => [m, detected[m] ?? 'you marked it free']));
+  const marked = Object.fromEntries((routing.freeList ?? []).filter((m) => !detected[m]).map((m) => [m, 'you marked it free']));
+  return { ...detected, ...marked };
 }
 
 /** Free models in a raw /models listing, for a provider that isn't saved yet. */

@@ -158,7 +158,8 @@ export async function setLive(botId: string, patch: Partial<LiveState>) {
   const next = { ...getLive(botId), ...patch, botId };
   live.set(botId, next);
   const b = await getBotRow(botId);
-  if (b) hub.emit(b.user_id, { type: 'live', state: next });
+  // Send the latest state, not this patch's: another update may have landed while the Bot was looked up.
+  if (b) hub.emit(b.user_id, { type: 'live', state: getLive(botId) });
 }
 
 export const allLive = async (userId: string) => (await listBots(userId)).map((b) => getLive(b.id));

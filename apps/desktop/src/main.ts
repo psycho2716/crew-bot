@@ -2,6 +2,10 @@ import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, session, 
 import { autoUpdater } from 'electron-updater';
 import { startComputerHost, type HostState } from './host';
 import { runPcAction } from './pc';
+import { input } from './pc-input';
+import { overlay } from './pc-overlay';
+import { uia } from './pc-uia';
+import { summon } from './summon';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +15,7 @@ import path from 'node:path';
  * always run the same version. The app adds a tray icon, start-with-Windows, a system-browser sign-in (Google
  * refuses sign-in inside app windows) and automatic updates.
  * It also hosts the user's local Bot computers (Docker on this PC) for a server in the cloud: see host.ts.
+ * And it lets the user call their primary Bot from any app: hold Ctrl+Alt to talk, Ctrl+Shift+Space to type (summon.ts).
  */
 
 declare const __DEFAULT_SERVER_URL__: string;
@@ -20,7 +25,7 @@ const ICON = path.join(STATIC, 'icon.png');
 
 // ---------- settings ----------
 
-interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; pcControl?: boolean; bounds?: Rectangle }
+interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; pcControl?: boolean; summon?: boolean; bounds?: Rectangle }
 const configFile = () => path.join(app.getPath('userData'), 'config.json');
 let config: Config = {};
 function loadConfig() {
@@ -40,8 +45,11 @@ function normalizeUrl(raw: string): string | null {
 const serverUrl = () => normalizeUrl(config.serverUrl ?? '') ?? normalizeUrl(__DEFAULT_SERVER_URL__) ?? 'http://localhost:8787';
 const closeToTray = () => config.closeToTray !== false;
 const hostComputers = () => config.hostComputers !== false;
-/** "Let Bots use this PC": off until the user turns it on (Bots then open apps, print, lock, restart… on this PC). */
+/** "Let Bots use this PC": off until the user turns it on (Bots then open apps, print, lock, restart, use the mouse and keyboard and the webcam… on this PC). */
 const pcControl = () => config.pcControl === true;
+/** "Call Crewbot from anywhere": on unless turned off. */
+const summonOn = () => config.summon !== false;
+let summonProblem: string | null = null;
 /** The connection to the server is needed for either job. */
 const hostWanted = () => hostComputers() || pcControl();
 /** Apply a change to either tray setting: the server learns of it in a fresh hello. */
@@ -133,6 +141,19 @@ function showWindow() {
   win?.focus();
 }
 
+/**
+ * Bring the window in front of the browser after signing in there. Windows doesn't let a background app take the
+ * foreground with focus() alone (it only flashes the taskbar), so the window is made topmost for a moment.
+ */
+function bringToFront() {
+  showWindow();
+  if (!win) return;
+  win.setAlwaysOnTop(true);
+  win.moveTop();
+  win.focus();
+  setTimeout(() => win?.setAlwaysOnTop(false), 300);
+}
+
 // ---------- Computer Host: Bot computers in Docker on this PC ----------
 
 const SESSION_COOKIE = 'teammates_session';
@@ -179,6 +200,8 @@ function buildTray() {
     ...(hs.kind === 'replaced' ? [{ label: 'Host Bot computers on this PC instead', click: () => host.reconnect(true) }] : []),
     { label: 'Run Bot computers on this PC', type: 'checkbox', checked: hostComputers(), click: (i) => { config.hostComputers = i.checked; saveConfig(); applyHostSettings(); buildTray(); } },
     { label: 'Let Bots use this PC', type: 'checkbox', checked: pcControl(), click: (i) => { config.pcControl = i.checked; saveConfig(); applyHostSettings(); buildTray(); } },
+    { label: 'Call Crewbot from anywhere (hold Ctrl+Alt to talk, Ctrl+Shift+Space to type)', type: 'checkbox', checked: summonOn(), click: (i) => { config.summon = i.checked; saveConfig(); summonProblem = summon.setEnabled(i.checked); buildTray(); } },
+    ...(summonOn() && summonProblem ? [{ label: summonProblem, enabled: false }] : []),
     { type: 'separator' },
     { label: 'Start with Windows', type: 'checkbox', checked: login.openAtLogin, click: (i) => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); } },
     { label: 'Keep running when the window is closed', type: 'checkbox', checked: closeToTray(), click: (i) => { config.closeToTray = i.checked; saveConfig(); } },
@@ -227,7 +250,7 @@ async function signInWithBrowser(): Promise<void> {
       url: base, name: cookie.name, value: cookie.value, path: '/', httpOnly: true,
       secure: base.startsWith('https://'), sameSite: 'lax', expirationDate: Math.floor(Date.now() / 1000) + cookie.maxAgeSec,
     });
-    showWindow();
+    bringToFront();
     return;
   }
   throw new Error('Sign-in timed out. Try again.');
@@ -266,6 +289,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     loadConfig();
     createWindow(process.argv.includes('--hidden'));
+    summon.init({ serverUrl, isServerPage, openExternal, preload: path.join(__dirname, 'preload.js'), icon: ICON, onProblem: (why) => { summonProblem = why; buildTray(); } });
+    summonProblem = summon.setEnabled(summonOn());
     buildTray();
     host.setEnabled(hostWanted());
     // Signing in or out in the window changes the session cookie: reconnect the Computer Host.
@@ -279,5 +304,6 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => checkForUpdates(false), 10_000);
   });
   app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => { summon.shutdown(); input.shutdown(); uia.shutdown(); overlay.destroy(); });
   app.on('window-all-closed', () => { if (!closeToTray()) app.quit(); });
 }

@@ -112,7 +112,7 @@ export const configApi = {
   testAiProvider: (p: ProviderDraft) => req<{ ok: boolean; ms?: number; reply?: string; error?: string }>('POST', '/ai-provider/test', p),
   autoModels: (botId?: string) => req<AutoModels>('GET', `/ai-provider/auto${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`),
   setAutoModels: (r: { fast?: string; powerful?: string; standard?: string; freeOnly?: boolean; freeList?: string[] | null }) => req<{ ok: boolean }>('PUT', '/ai-provider/auto', r),
-  currentModels: (refresh = false) => req<{ provider: string | null; defaultModel: string | null; models: string[]; free?: FreeMap; inputs?: InputMap; error?: string }>('GET', `/ai-provider/current-models${refresh ? '?refresh=1' : ''}`),
+  currentModels: (refresh = false) => req<{ provider: string | null; defaultModel: string | null; models: string[]; free?: FreeMap; inputs?: InputMap; providers?: { slug: string; name: string; count: number; error?: string }[]; error?: string }>('GET', `/ai-provider/current-models${refresh ? '?refresh=1' : ''}`),
   extraProviders: () => req<{ providers: ExtraProvider[] }>('GET', '/ai-provider/extra'),
   addExtraProvider: (p: ExtraProviderDraft) => req<{ provider: ExtraProvider }>('POST', '/ai-provider/extra', p),
   updateExtraProvider: (id: string, p: Partial<ExtraProviderDraft>) => req<{ provider: ExtraProvider }>('PATCH', `/ai-provider/extra/${encodeURIComponent(id)}`, p),
@@ -146,6 +146,7 @@ export const configApi = {
   deleteTask: (id: string) => req<{ ok: true }>('DELETE', `/tasks/${id}`),
   continueTask: (id: string, text?: string) => req<{ ok: true }>('POST', `/tasks/${id}/continue`, { text }),
   stopTask: (id: string) => req<{ ok: true }>('POST', `/tasks/${id}/stop`),
+  retryTask: (id: string) => req<{ ok: true }>('POST', `/tasks/${id}/retry`),
   bulkTasks: (ids: string[], action: 'done' | 'delete') => req<{ ok: true }>('POST', '/tasks/bulk', { ids, action }),
 
   files: (botId: string, path = '', wake = false) => req<LibraryListing>('GET', `/bots/${botId}/files?path=${encodeURIComponent(path)}${wake ? '&wake=1' : ''}`),

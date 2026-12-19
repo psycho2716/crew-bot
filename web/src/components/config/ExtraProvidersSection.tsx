@@ -37,7 +37,7 @@ export function ProviderList({ presets, defaultRow, onDefaultChanged }: { preset
         {(list ?? []).map((p) => (
           <div key={p.id} className="cfg-row">
             <div className="cfg-row__text">
-              <div className="cfg-row__title">{p.name} <span className="extra-provider__slug">{p.slug}::</span></div>
+              <div className="cfg-row__title">{p.name}</div>
               <div className="cfg-row__sub">{presetName(p.preset)} · {p.baseURL}{p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.enabled ? '' : ' · off'}</div>
             </div>
             <Switch on={p.enabled} label={`Use ${p.name}`} onChange={(v) => toggle(p, v)} />
@@ -52,7 +52,7 @@ export function ProviderList({ presets, defaultRow, onDefaultChanged }: { preset
         <ExtraProviderForm presets={presets} current={editing === 'new' ? null : editing} onDone={changed} onCancel={() => setEditing(null)} />
       ) : (
         <div className="provider-actions">
-          <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => { setEditing('new'); setPromoting(null); }}>Add a provider</button>
+          <button type="button" className="cfg-btn cfg-btn--primary" onClick={() => { setEditing('new'); setPromoting(null); }}>Add a provider</button>
         </div>
       )}
     </>

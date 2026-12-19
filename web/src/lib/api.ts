@@ -53,6 +53,10 @@ export const api = {
   createBot: (b: Pick<Bot, 'name' | 'avatarShape' | 'avatarColor' | 'mode'>) => req<{ bot: Bot }>('POST', '/bots', b),
   markRead: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/read`),
   rows: (id: string) => req<{ generation: number; rows: Row[] }>('GET', `/bots/${id}/rows`),
+  /** A message from the desktop's summon bar, with the app and window the user was in. */
+  summon: (id: string, text: string, summoned: { app?: string; title?: string }, voiceCheck?: string) =>
+    req<{ row: Row }>('POST', `/bots/${id}/messages`, { text, summoned, ...(voiceCheck ? { voiceCheck } : {}) }),
+  deleteMessage: (id: string, seq: number) => req<{ row: Row }>('DELETE', `/bots/${id}/messages/${seq}`),
   react: (id: string, seq: number, emoji: string) => req<{ row: Row }>('POST', `/bots/${id}/messages/${seq}/reactions`, { emoji }),
   send: (id: string, text: string, attachments?: string[], replyTo?: number, showPrivate?: boolean, voiceCheck?: string) => req<{ row: Row }>('POST', `/bots/${id}/messages`, { text, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(showPrivate ? { showPrivate } : {}), ...(voiceCheck ? { voiceCheck } : {}) }),
   /** Upload one file for the next message; resolves with its reference. */

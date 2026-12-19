@@ -160,6 +160,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
     if ((!t && !ready.length) || sending) return;
     if (uploading) { setError('Wait for the files to finish uploading.'); return; }
     setSending(true); setError(null);
+    useStore.getState().setSending(bot.id, true);
     try {
       // A dictated message carries the server's Voice ID check (used once, by the primary Bot).
       const voiceCheck = voiceCheckRef.current?.botId === bot.id ? voiceCheckRef.current.id : undefined;
@@ -176,6 +177,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
       setError((e as Error).message || 'Message failed to send');
     } finally {
       setSending(false);
+      useStore.getState().setSending(bot.id, false);
       ref.current?.focus();
     }
   };

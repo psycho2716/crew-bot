@@ -655,7 +655,7 @@ class VoiceCall {
       task.awaitingNoted = false;
       const replies = after.filter((r) => r.body.type === 'message' && r.body.role === 'assistant' && !r.body.streaming);
       const streaming = after.some((r) => r.body.type === 'message' && r.body.streaming);
-      const finished = !live?.isRunning && !streaming && (replies.length > 0 || (task.sawRunning && !task.startedBusy)) && now - task.since > 1500;
+      const finished = !live?.isRunning && !live?.queued && !streaming && (replies.length > 0 || (task.sawRunning && !task.startedBusy)) && now - task.since > 1500;
       if (!finished) { task.doneSince = null; continue; }
       // Stay "finished" for a moment: back-to-back queued turns briefly look idle.
       if (task.doneSince === null) { task.doneSince = now; recheck = true; continue; }

@@ -137,8 +137,9 @@ export function AiProviderSection() {
       <section className="cfg-section">
         <div className="cfg-section__label">Your providers</div>
         <div className="cfg-field__hint">
-          The default provider runs Bots that have no model of their own. Add more to use their models too: they show up in
-          every model list as <b>name::model</b>, so Auto can use a free model for quick work and a paid one for hard work.
+          Add as many providers as you like with <b>Add a provider</b> below. Every Bot can use any of their models: the model
+          picker lists them under a heading for each provider, and Auto can mix a free model for quick work with a paid one for
+          hard work. The default provider runs Bots that have no model of their own.
         </div>
         <ProviderList
           presets={state.presets}
@@ -262,8 +263,9 @@ function AutoModelSection() {
     void loadModelCatalog().then((c) => setModels(c.models));
     return off;
   }, []);
-  // Labels follow the list being edited, so a model shows "(free)" as soon as it is added.
-  const freeMap = useMemo(() => ({ ...(freeOnly ? {} : auto?.free.detected ?? {}), ...Object.fromEntries(freeList.map((m) => [m, auto?.free.detected[m] ?? 'you marked it free'])) }), [freeList, auto, freeOnly]);
+  // Labels follow the list being edited, so a model turns green as soon as it is added.
+  // Free means free whatever Auto's list holds: green for every detected free model and every one marked free.
+  const freeMap = useMemo(() => ({ ...(auto?.free.detected ?? {}), ...Object.fromEntries(freeList.map((m) => [m, auto?.free.detected[m] ?? 'you marked it free'])) }), [freeList, auto]);
   if (!auto) return null;
 
   // Every model from every provider; free ones are tagged, and Free models only decides what Auto uses.
@@ -333,7 +335,7 @@ function AutoModelSection() {
               </div>
             )}
             <div className="auto-free__add">
-              <ModelCombo id="auto-free-add" value={addFree} options={models.filter((m) => !freeList.includes(m))} placeholder="Add a model you know is free" onChange={setAddFree} />
+              <ModelCombo id="auto-free-add" value={addFree} options={models.filter((m) => !freeList.includes(m))} free={freeMap} placeholder="Add a model you know is free" onChange={setAddFree} />
               <button type="button" className="cfg-btn" disabled={!addFree.trim()} onClick={add}>Add</button>
               {(auto.free.custom || listEdited) && <button type="button" className="link-btn" disabled={busy} onClick={resetList}>Reset to detected</button>}
             </div>

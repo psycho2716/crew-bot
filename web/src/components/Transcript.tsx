@@ -36,7 +36,8 @@ function buildItems(rows: Row[]): Item[] {
     const b = row.body;
     if (b.type === 'tool-call') continue;
     if (b.type === 'message') {
-      if (!b.text && !b.streaming && !b.attachments?.length) continue;
+      // A reply that hasn't produced any words yet stays hidden: the activity line shows instead.
+      if (!b.text?.trim() && !b.attachments?.length) continue;
       const side = b.role === 'user' && (!b.from || b.from.kind === 'voice') ? 'right' : 'left';
       const sender = b.from ? `${b.from.kind}:${b.from.id}` : b.role;
       const lastRow = last?.kind === 'group' ? last.rows[last.rows.length - 1] : null;
@@ -102,6 +103,23 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
     window.dispatchEvent(new CustomEvent('composer-focus'));
   };
   const [picking, setPicking] = useState(false);
+  // Delete takes two clicks: the first arms the button for a few seconds, the second deletes.
+  // While the server deletes it the message dims and the button spins; a failure says so on the button.
+  const [del, setDel] = useState<'idle' | 'armed' | 'deleting' | 'failed'>('idle');
+  useEffect(() => {
+    if (del !== 'armed' && del !== 'failed') return;
+    const t = setTimeout(() => setDel('idle'), del === 'failed' ? 4000 : 3000);
+    return () => clearTimeout(t);
+  }, [del]);
+  const remove = () => {
+    if (del === 'deleting') return;
+    if (del !== 'armed') { setDel('armed'); return; }
+    setDel('deleting');
+    api.deleteMessage(botId, row.seq)
+      // Hide it at once from the answer; the same change also arrives on the live stream for other devices.
+      .then(({ row: gone }) => useStore.getState().upsertRows(botId, gone.generation, [gone]))
+      .catch(() => setDel('failed'));
+  };
   const react = (emoji: string) => {
     setPicking(false);
     api.react(botId, row.seq, emoji).catch(() => {});
@@ -115,7 +133,7 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
   const files = (b.attachments ?? []).filter((a) => !isImage(a));
   const showBubble = !!(b.text || files.length || b.replyTo || b.citations?.length || !pictures.length);
   return (
-    <div className={`bubble-wrap is-${side}`} id={`msg-${row.seq}`}>
+    <div className={`bubble-wrap is-${side}${del === 'deleting' ? ' is-deleting' : ''}`} id={`msg-${row.seq}`} aria-busy={del === 'deleting' || undefined}>
       <div className="bubble-col">
       {showBubble && <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}${firstTable ? ' is-table' : ''}`}>
         {b.replyTo && (
@@ -163,6 +181,16 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, botName, quiet }: {
             <Icon name="reply" size={14} />
           </button>
         )}
+        {!quiet && canReply && (
+          <button type="button" className={`bubble__reply bubble__delete${del !== 'idle' ? ` is-${del}` : ''}`} onClick={remove} disabled={del === 'deleting'}
+            aria-label={del === 'armed' ? 'Click again to delete this message' : del === 'deleting' ? 'Deleting this message' : del === 'failed' ? 'Couldn’t delete this message. Try again' : 'Delete this message'}
+            title={del === 'armed' ? 'Click again to delete' : del === 'failed' ? 'Couldn’t delete it. Click to try again' : 'Delete from the chat (the Bot still remembers what it read)'}>
+            {del === 'deleting' ? <span className="bubble__spinner" aria-hidden /> : <Icon name="trash" size={14} />}
+            {del === 'armed' && <span className="bubble__delete-label">Delete?</span>}
+            {del === 'deleting' && <span className="bubble__delete-label">Deleting…</span>}
+            {del === 'failed' && <span className="bubble__delete-label">Couldn’t delete</span>}
+          </button>
+        )}
         {b.speaker && b.speaker.status !== 'unknown' && (
           <span className={`bubble__voice is-${b.speaker.status}`} title={b.speaker.status === 'verified' ? 'Voice ID: this was your voice' : 'Voice ID: this voice was not recognised, so actions need your approval'}>
             {b.speaker.status === 'verified' ? 'Your voice' : 'Voice not recognised'}
@@ -191,6 +219,9 @@ const MORE = [
   '❌', '⚠️', '❓', '❗', '💸', '☕', '🍕', '🎂', '🌈', '☀️', '🐐', '🫶', '🤙', '💀',
 ];
 
+/** Space kept between the reaction picker and the screen edge. */
+const EDGE_GAP = 8;
+
 /** The reaction picker: common emoji plus any you added, and a "+" to add more. Closes on Esc or a click elsewhere. */
 function EmojiPicker({ mine, onPick, onClose }: { mine: string[]; onPick: (e: string) => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -199,13 +230,40 @@ function EmojiPicker({ mine, onPick, onClose }: { mine: string[]; onPick: (e: st
   const custom = useEmojiPrefs((s) => s.custom);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
-    const down = (e: MouseEvent) => { if (!ref.current?.parentElement?.contains(e.target as Node)) close.current(); };
+    const inside = (t: EventTarget | null) => !!t && !!ref.current?.parentElement?.contains(t as Node);
+    const down = (e: PointerEvent) => { if (!inside(e.target)) close.current(); };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current(); };
-    document.addEventListener('mousedown', down);
+    // Scrolling the chat (or anything but the picker's own list) closes it, and so does moving focus away.
+    // Only the user's own scrolling counts (wheel or a finger drag), not the chat following a streaming reply.
+    const scroll = (e: Event) => { if (!inside(e.target)) close.current(); };
+    const blur = (e: FocusEvent) => { if (e.relatedTarget && !inside(e.relatedTarget)) close.current(); };
+    const away = () => close.current();
+    document.addEventListener('pointerdown', down);
     document.addEventListener('keydown', key);
-    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
+    document.addEventListener('wheel', scroll, { passive: true });
+    document.addEventListener('touchmove', scroll, { passive: true });
+    document.addEventListener('focusout', blur);
+    window.addEventListener('blur', away);
+    return () => {
+      document.removeEventListener('pointerdown', down);
+      document.removeEventListener('keydown', key);
+      document.removeEventListener('wheel', scroll);
+      document.removeEventListener('touchmove', scroll);
+      document.removeEventListener('focusout', blur);
+      window.removeEventListener('blur', away);
+    };
   }, []);
-  useEffect(() => { if (!adding) ref.current?.querySelector<HTMLButtonElement>('.emoji-picker__item')?.focus(); }, [adding]);
+  useEffect(() => { if (!adding) ref.current?.querySelector<HTMLButtonElement>('.emoji-picker__item')?.focus({ preventScroll: true }); }, [adding]);
+  // Keep the whole picker on screen: on a phone the react button can sit near either edge.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.translate = '';
+    const r = el.getBoundingClientRect();
+    const room = document.documentElement.clientWidth;
+    const shift = r.left < EDGE_GAP ? EDGE_GAP - r.left : r.right > room - EDGE_GAP ? room - EDGE_GAP - r.right : 0;
+    if (shift) el.style.translate = `${Math.round(shift)}px 0`;
+  }, [adding]);
 
   const options = [...QUICK, ...custom.filter((e) => !QUICK.includes(e))];
   const item = (e: string, extra?: string) => (
@@ -236,7 +294,7 @@ function EmojiPicker({ mine, onPick, onClose }: { mine: string[]; onPick: (e: st
 function AddEmoji({ custom, onAdd, onBack }: { custom: string[]; onAdd: (e: string) => void; onBack: () => void }) {
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => { input.current?.focus({ preventScroll: true }); }, []);
   const typed = firstEmoji(text);
   const remove = useEmojiPrefs((s) => s.remove);
   return (
@@ -366,11 +424,16 @@ export function Transcript({ bot, rows, live, loaded, quiet, emptyHint, visible 
   const [showJump, setShowJump] = useState(false);
   const items = useMemo(() => buildItems(rows), [rows]);
 
+  const sending = useStore((s) => !!s.sending[bot.id]);
   const running = !!live?.isRunning;
+  // A message waiting in the Bot's queue, or still on its way, shows the activity line straight away.
+  const queued = !running && ((live?.queued ?? 0) > 0 || sending);
   const waiting = !running && (!!live?.awaiting || live?.activity?.kind === 'waiting_for_you');
   const last = rows[rows.length - 1];
-  const streamingNow = last?.body.type === 'message' && last.body.role === 'assistant' && !!last.body.streaming;
-  const showActivity = !quiet && ((running && !streamingNow) || waiting);
+  // A reply bubble with no words yet doesn't count: the model may still be slow to start.
+  const streamingNow = last?.body.type === 'message' && last.body.role === 'assistant' && !!last.body.streaming && !!last.body.text?.trim();
+  const showActivity = !quiet && (((running || queued) && !streamingNow) || waiting);
+  const shownLive: LiveState = live ?? { botId: bot.id, isRunning: false, activity: null, awaiting: null, startedAt: null };
 
   // Keep pinned to the bottom while new content arrives, unless the user scrolled up.
   useLayoutEffect(() => {
@@ -428,7 +491,7 @@ export function Transcript({ bot, rows, live, loaded, quiet, emptyHint, visible 
               );
           }
         })}
-        {showActivity && live && <ActivityLine bot={bot} live={live} rows={rows} />}
+        {showActivity && <ActivityLine bot={bot} live={shownLive} rows={rows} queued={queued && !waiting} />}
       </div>
     </div>
       {showJump && (

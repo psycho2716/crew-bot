@@ -18,6 +18,9 @@ interface State {
 
   bots: Bot[];
   live: Record<string, LiveState>;
+  /** Bots with a message from this browser still on its way to the server: the chat shows they're on it. */
+  sending: Record<string, boolean>;
+  setSending: (botId: string, on: boolean) => void;
   selectedBotId: string | null;
   transcripts: Record<string, Transcript>;
   routines: Record<string, Routine[]>;
@@ -64,6 +67,11 @@ export const useStore = create<State>((set, get) => ({
   authChecked: false,
   bots: [],
   live: {},
+  sending: {},
+  setSending: (botId, on) => set((st) => {
+    const { [botId]: _gone, ...rest } = st.sending;
+    return { sending: on ? { ...rest, [botId]: true } : rest };
+  }),
   selectedBotId: lsGet(LS_SELECTED),
   transcripts: {},
   routines: {},
