@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { db, now } from './db.js';
 import { providerFor } from './providers/store.js';
 import { completeText } from './providers/adapt.js';
-import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, geminiConfig, geminiSetup, mintGeminiToken } from './gemini.js';
+import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, geminiConfig, geminiSetup, geminiTranscribe, mintGeminiToken } from './gemini.js';
 import { env } from './env.js';
 import { callName, getUser, nowFor, profileLines } from './profile.js';
 import { newId } from './lib/ids.js';
@@ -645,8 +645,16 @@ voiceApi.post('/preview', async (c) => {
   });
 });
 
-/** Speech to text with xAI. Returns null when transcription failed. */
-export async function transcribeAudio(file: Blob, name: string, language?: string): Promise<string | null> {
+/**
+ * Speech to text: xAI first, then Gemini when xAI has no key or fails (a rejected key, an outage).
+ * Returns null when transcription failed.
+ */
+export async function transcribeAudio(file: Blob, name: string, language?: string, userId?: string): Promise<string | null> {
+  const xai = env.xaiKey ? await xaiTranscribe(file, name, language) : null;
+  return xai ?? geminiTranscribe(userId, file, language);
+}
+
+async function xaiTranscribe(file: Blob, name: string, language?: string): Promise<string | null> {
   const out = new FormData();
   out.append('model', STT_MODEL);
   const lang = String(language ?? '');
@@ -670,7 +678,7 @@ voiceApi.post('/stt', async (c) => {
   if (file.size < 200) return c.json({ text: '' });
   // Voice ID runs next to transcription, on the same recording, when the account has a voiceprint.
   const check = (await hasProfile(userId)) ? checkVoice(userId, Buffer.from(await file.arrayBuffer()), 'dictation') : null;
-  const text = await transcribeAudio(file, file.name || 'dictation.webm', String(form?.get('language') ?? ''));
+  const text = await transcribeAudio(file, file.name || 'dictation.webm', String(form?.get('language') ?? ''), userId);
   if (text === null) return c.json({ error: 'Transcription failed' }, 502);
   const speaker = check ? await check : null;
   return c.json({ text, ...(speaker ? { voiceCheck: issueCheck(userId, speaker), speaker: { status: speaker.status } } : {}) });

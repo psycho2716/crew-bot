@@ -221,12 +221,18 @@ export function SummonBar() {
     return () => clearTimeout(t);
   }, [inCall, callBusy]);
 
-  // A call that never got going (Gemini Live not set up, no key, no network): say why, and record instead next time.
+  // Talking always goes through Gemini Live. Only when Gemini Live isn't set up at all (no account or server
+  // key) does the next hold record and transcribe instead; any other failure (network, a dropped call) is
+  // tried again through Gemini on the next hold.
   useEffect(() => {
     if (call.status === 'live' && call.botId === bot?.id) liveOk.current = 'yes';
-    if (call.status === 'error' && liveOk.current === 'unknown') {
+    if (call.status !== 'error') return;
+    const notSetUp = /isn[’']t set up/i.test(call.error ?? '');
+    if (notSetUp) {
       liveOk.current = 'no';
-      setError(`${call.error ?? 'Gemini Live couldn’t start.'} Hold Ctrl+Alt again to talk by recording instead.`);
+      setError(`${call.error} Until then, hold Ctrl+Alt to talk by recording instead.`);
+    } else {
+      setError(`${call.error ?? 'Gemini Live couldn’t start.'} Hold Ctrl+Alt to try again.`);
     }
   }, [call.status, call.botId, call.error, bot?.id]);
 

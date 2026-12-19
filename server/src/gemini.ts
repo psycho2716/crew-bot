@@ -48,6 +48,43 @@ export async function geminiConfig(userId: string): Promise<{ key: string; model
 
 export const geminiReady = async (userId: string) => !!(await geminiConfig(userId)).key;
 
+const STT_MODEL = process.env.GEMINI_STT_MODEL ?? 'gemini-flash-latest';
+/** Inline audio limit of generateContent (the request body is capped near 20 MB). */
+const MAX_INLINE_AUDIO = 18 * 1024 * 1024;
+
+/**
+ * Speech to text with Gemini (the account's key, else the server's). Used when xAI transcription is
+ * unavailable. Returns null when there is no key or the call failed.
+ */
+export async function geminiTranscribe(userId: string | undefined, audio: Blob, language?: string): Promise<string | null> {
+  const { key } = userId ? await geminiConfig(userId) : { key: serverKey() };
+  if (!key || audio.size > MAX_INLINE_AUDIO) return null;
+  const mime = (audio.type || 'audio/webm').split(';')[0];
+  const lang = language && language !== 'auto' ? ` The speech is in language code "${language}".` : '';
+  const prompt = `Transcribe this recording word for word.${lang} Reply with only the transcript, no notes. If nothing is said, reply with nothing.`;
+  try {
+    const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(STT_MODEL)}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ inline_data: { mime_type: mime, data: Buffer.from(await audio.arrayBuffer()).toString('base64') } }, { text: prompt }] }],
+        generationConfig: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!r.ok) {
+      console.warn('[voice] gemini stt failed', r.status, (await r.text().catch(() => '')).slice(0, 200));
+      return null;
+    }
+    const j: any = await r.json();
+    const parts: any[] = j?.candidates?.[0]?.content?.parts ?? [];
+    return parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+  } catch (e: any) {
+    console.warn('[voice] gemini stt failed', e?.message ?? e);
+    return null;
+  }
+}
+
 /** Check a key with a cheap authenticated call. */
 async function verifyKey(key: string): Promise<string | null> {
   try {

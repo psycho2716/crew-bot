@@ -235,7 +235,7 @@ async function handleMessage(link: Link, msg: any) {
       // A voice note becomes text for the Bot, and is checked against the owner's voiceprint.
       if (f.fileId === voiceNoteId) {
         const [said, check] = await Promise.all([
-          transcribeAudio(new Blob([new Uint8Array(data)], { type: f.mime }), f.name),
+          transcribeAudio(new Blob([new Uint8Array(data)], { type: f.mime }), f.name, undefined, link.userId),
           (await hasProfile(link.userId)) ? checkVoice(link.userId, data, 'telegram') : Promise.resolve(null),
         ]);
         speaker = check;
