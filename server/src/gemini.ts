@@ -49,6 +49,65 @@ export async function geminiConfig(userId: string): Promise<{ key: string; model
 export const geminiReady = async (userId: string) => !!(await geminiConfig(userId)).key;
 
 const STT_MODEL = process.env.GEMINI_STT_MODEL ?? 'gemini-flash-latest';
+
+/** Text to speech model: GEMINI_TTS_MODEL, else the newest flash TTS model the key can use (read once per key). */
+const ttsModels = new Map<string, Promise<string | null>>();
+function ttsModel(key: string): Promise<string | null> {
+  if (process.env.GEMINI_TTS_MODEL) return Promise.resolve(process.env.GEMINI_TTS_MODEL);
+  const id = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+  let found = ttsModels.get(id);
+  if (!found) {
+    found = (async () => {
+      const r = await fetch(`${API}/v1beta/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(12_000) });
+      if (!r.ok) return null;
+      const j: any = await r.json();
+      const names: string[] = (j?.models ?? [])
+        .filter((m: any) => typeof m?.name === 'string' && /tts/i.test(m.name) && (m.supportedGenerationMethods ?? []).includes('generateContent'))
+        .map((m: any) => String(m.name).replace(/^models\//, ''));
+      const flash = names.filter((n) => /flash/i.test(n));
+      return (flash.length ? flash : names).sort().reverse()[0] ?? null;
+    })().catch(() => null);
+    ttsModels.set(id, found);
+    void found.then((m) => { if (!m) ttsModels.delete(id); });
+  }
+  return found;
+}
+
+/**
+ * Speak text with a Gemini voice (the account's key, else the server's). Returns 16-bit mono PCM at 24 kHz,
+ * or null when there is no key or the call failed.
+ */
+export async function geminiSpeak(userId: string, text: string, voice?: string): Promise<Buffer | null> {
+  const { key } = await geminiConfig(userId);
+  if (!key || !text.trim()) return null;
+  const model = await ttsModel(key);
+  if (!model) return null;
+  const voiceName = voice && GEMINI_VOICES.includes(voice) ? voice : DEFAULT_GEMINI_VOICE;
+  try {
+    const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `Say this naturally:\n${text}` }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!r.ok) {
+      console.warn('[voice] gemini tts failed', r.status, (await r.text().catch(() => '')).slice(0, 200));
+      return null;
+    }
+    const j: any = await r.json();
+    const part = (j?.candidates?.[0]?.content?.parts ?? []).find((p: any) => p?.inlineData?.data);
+    if (!part) return null;
+    const rate = Number(/rate=(\d+)/.exec(String(part.inlineData.mimeType ?? ''))?.[1] ?? 24000);
+    if (rate !== 24000) { console.warn('[voice] gemini tts gave an unexpected sample rate', rate); return null; }
+    return Buffer.from(part.inlineData.data, 'base64');
+  } catch (e: any) {
+    console.warn('[voice] gemini tts failed', e?.message ?? e);
+    return null;
+  }
+}
 /** Inline audio limit of generateContent (the request body is capped near 20 MB). */
 const MAX_INLINE_AUDIO = 18 * 1024 * 1024;
 

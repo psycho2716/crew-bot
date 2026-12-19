@@ -195,8 +195,8 @@ export function SummonBar() {
     const end = () => { player.dispose(); void ctx.close().catch(() => {}); };
     speech.current = { stop: () => { stopped = true; end(); } };
     try {
-      // The Bot's own voice; the system voice if that isn't available.
-      const pcm = await voiceApi.preview({ botId, text: say });
+      // The answering Bot's own Gemini voice; xAI, then the system voice, if that fails.
+      const pcm = await voiceApi.preview({ botId, text: say, engine: 'gemini' });
       if (stopped) return;
       for (let i = 0; i < pcm.length; i += 2400) player.push(pcm.subarray(i, i + 2400));
       await player.whenIdle(60_000);
@@ -310,7 +310,7 @@ export function SummonBar() {
     setCallFromSeq(rowsRef.current[rowsRef.current.length - 1]?.seq ?? 0);
     setSentSeq(0); // answers now come from the call, not from the last typed message
     const p = prefs.current;
-    startCall(b.id, { engine: 'gemini', summoned: overRef.current, greet: p.greet, ...(p.voice ? { voice: p.voice } : {}) });
+    startCall(b.id, { engine: 'gemini', summoned: overRef.current, greet: p.greet });
     return true;
   }, [stopSpeech]);
 
@@ -366,7 +366,7 @@ export function SummonBar() {
         clearTimeout(hideTimer.current);
         // Settings may have changed since the bar last opened: the Bot that answers, how talking works.
         const p = readSummonPrefs();
-        const changed = p.botId !== prefs.current.botId || p.voice !== prefs.current.voice || p.talk !== prefs.current.talk;
+        const changed = p.botId !== prefs.current.botId || p.talk !== prefs.current.talk;
         prefs.current = p;
         // Gemini Live wasn't set up: try it again after a while, in case a key has been added since.
         if (changed || (liveOk.current === 'no' && Date.now() - liveNoAt.current > LIVE_RETRY_MS)) liveOk.current = 'unknown';

@@ -42,3 +42,47 @@ test('both fail: transcription reports failure (null)', async (t) => {
   t.after(() => { globalThis.fetch = realFetch; });
   assert.equal(await voice.transcribeAudio(new Blob(['x'], { type: 'audio/webm' }), 'd.webm', undefined, 'usr_x'), null);
 });
+
+test('Gemini speech: finds a TTS model, asks for audio in the chosen voice, returns 24 kHz PCM', async (t) => {
+  const { geminiSpeak } = await import('../src/gemini.ts');
+  const pcm = Buffer.from([1, 0, 2, 0, 3, 0, 4, 0]);
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const u = String(url);
+    calls.push(u.replace(/\?.*/, ''));
+    if (u.includes('/v1beta/models?')) {
+      return Response.json({ models: [
+        { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-pro-preview-tts', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+      ] });
+    }
+    assert.match(u, /models\/gemini-2\.5-flash-preview-tts:generateContent$/);
+    const body = JSON.parse(String(init?.body));
+    assert.deepEqual(body.generationConfig.responseModalities, ['AUDIO']);
+    assert.equal(body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
+    assert.match(body.contents[0].parts[0].text, /Sunny today\./);
+    return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: pcm.toString('base64') } }] } }] });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+
+  const out = await geminiSpeak('usr_x', 'Sunny today.', 'Puck');
+  assert.ok(out);
+  assert.deepEqual([...out!], [...pcm]);
+  // The model list is read once and kept.
+  await geminiSpeak('usr_x', 'Again.', 'Puck');
+  assert.equal(calls.filter((c) => c.endsWith('/v1beta/models')).length, 1);
+});
+
+test('Gemini speech: an unknown voice uses the default; a failed call gives null', async (t) => {
+  const { geminiSpeak } = await import('../src/gemini.ts');
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      assert.equal(JSON.parse(String(init?.body)).generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Kore');
+      return new Response('quota', { status: 429 });
+    }
+    return Response.json({ models: [{ name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] }] });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  assert.equal(await geminiSpeak('usr_x', 'Hi.', 'NotAVoice'), null);
+});

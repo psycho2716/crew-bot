@@ -1,6 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useStore } from '../../store';
-import { voiceApi } from '../../voice/api';
 import { Switch } from './ui';
 import { HANG_UP_CHOICES, readSummonPrefs, saveSummonPrefs, type SummonPrefs, type SummonTalk } from '../../summon/summonPrefs';
 
@@ -13,12 +12,11 @@ const hangUpLabel = (s: number) => (s < 60 ? `${s} seconds` : s === 60 ? '1 minu
 export function CallCrewbotSection({ geminiReady }: { geminiReady: boolean }) {
   const bots = useStore((s) => s.bots);
   const [p, setP] = useState<SummonPrefs>(readSummonPrefs);
-  const [voices, setVoices] = useState<string[]>([]);
-  useEffect(() => { voiceApi.options().then((o) => setVoices(o.geminiVoices ?? [])).catch(() => setVoices([])); }, []);
 
   const set = <K extends keyof SummonPrefs>(key: K, value: SummonPrefs[K]) => setP((cur) => saveSummonPrefs({ ...cur, [key]: value }));
   const people = bots.filter((b) => b.kind !== 'room');
   const primary = people.find((b) => b.isPrimary);
+  const answering = people.find((b) => b.id === p.botId) ?? primary ?? people[0];
   const gemini = p.talk === 'gemini';
 
   return (
@@ -41,11 +39,8 @@ export function CallCrewbotSection({ geminiReady }: { geminiReady: boolean }) {
         {gemini && !geminiReady && <div className="cfg-error">Gemini Live isn’t set up yet: add a Gemini API key above. Until then, talking records and sends text.</div>}
         {gemini && (
           <>
-            <Row title="Gemini voice" sub="The voice for these calls. The Bot’s own voice is set under Voice chat in its details panel.">
-              <select className="text-input cfg-select" aria-label="Gemini voice" value={p.voice} onChange={(e) => set('voice', e.target.value)}>
-                <option value="">The Bot’s own voice</option>
-                {voices.map((v) => <option key={v} value={v}>{v}</option>)}
-              </select>
+            <Row title="Voice" sub={`${answering?.name ?? 'The Bot'}’s own Gemini voice, for calls and for answers read aloud. Change it under Voice chat in the Bot’s details panel.`}>
+              <span className="cfg-row__sub" aria-label="Voice of the Bot that answers">{answering?.geminiVoice || 'Kore'}</span>
             </Row>
             <Row title="Say hello first" sub="The Bot greets you when the call connects.">
               <Switch on={p.greet} onChange={(v) => set('greet', v)} label="Say hello first" />

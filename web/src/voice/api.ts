@@ -41,7 +41,7 @@ export const voiceApi = {
     return r.json() as Promise<VoiceOptions>;
   }).catch((e) => { optionsPromise = null; throw e; })),
   /** `engine: 'gemini'` asks for Gemini Live whatever the Bot's call engine is; `summoned` = the window the desktop shortcut was used over. */
-  session: (botId: string, opts?: { engine?: 'gemini'; summoned?: { app?: string; title?: string }; voice?: string }) => post<VoiceSession>('/session', { botId, ...opts }),
+  session: (botId: string, opts?: { engine?: 'gemini'; summoned?: { app?: string; title?: string } }) => post<VoiceSession>('/session', { botId, ...opts }),
   /** One browser-voice turn: what the user said, an automatic note, or tool results. quiet = store results without replying. */
   turn: (botId: string, callId: string, input: { say?: string; note?: string; results?: { id: string; output: string }[]; quiet?: boolean }) =>
     post<{ text: string; toolCalls: { id: string; name: string; args: unknown }[] }>('/turn', { botId, callId, ...input }),
@@ -53,7 +53,8 @@ export const voiceApi = {
   endBeacon: (botId: string, callId: string, transcript: { role: 'user' | 'assistant'; text: string }[]) => {
     try { navigator.sendBeacon('/api/voice/end', new Blob([JSON.stringify({ botId, callId, transcript })], { type: 'application/json' })); } catch { /* ignore */ }
   },
-  async preview(p: { botId: string; voice?: string; speed?: number; language?: string; text?: string }): Promise<Int16Array> {
+  /** `engine: 'gemini'` speaks with the Bot's Gemini voice, falling back to xAI. */
+  async preview(p: { botId: string; voice?: string; speed?: number; language?: string; text?: string; engine?: 'gemini' }): Promise<Int16Array> {
     const res = await fetch('/api/voice/preview', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...p, codec: 'pcm' }) });
     if (!res.ok) throw new Error('Preview unavailable');
     const buf = await res.arrayBuffer();

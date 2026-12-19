@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { db, now } from './db.js';
 import { providerFor } from './providers/store.js';
 import { completeText } from './providers/adapt.js';
-import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, geminiConfig, geminiSetup, geminiTranscribe, mintGeminiToken } from './gemini.js';
+import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, geminiConfig, geminiSetup, geminiSpeak, geminiTranscribe, mintGeminiToken } from './gemini.js';
 import { env } from './env.js';
 import { callName, getUser, nowFor, profileLines } from './profile.js';
 import { newId } from './lib/ids.js';
@@ -309,7 +309,7 @@ voiceApi.get('/options', async (c) => c.json({ voices: await listVoices(), langu
 
 voiceApi.post('/session', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json<{ botId: string; engine?: string; summoned?: unknown; voice?: unknown }>().catch(() => ({ botId: '' } as { botId: string; engine?: string; summoned?: unknown; voice?: unknown }));
+  const body = await c.req.json<{ botId: string; engine?: string; summoned?: unknown }>().catch(() => ({ botId: '' } as { botId: string; engine?: string; summoned?: unknown }));
   const bot = await ownBot(user.id, body.botId);
   if (!bot) return c.json({ error: 'not found' }, 404);
   const s = settingsOf(bot);
@@ -320,8 +320,7 @@ voiceApi.post('/session', async (c) => {
     const cfg = await geminiConfig(user.id);
     if (!cfg.key) return c.json({ error: 'Gemini Live isn’t set up. Add your Gemini API key in Settings → Voice.' }, 409);
     const instructions = await voiceInstructions(user.id, bot, s.language, summoned);
-    // A caller may pick one of the listed Gemini voices for this call (Settings → Voice → Call Crewbot); else the Bot's own.
-    const voice = typeof body.voice === 'string' && GEMINI_VOICES.includes(body.voice) ? body.voice : bot.gemini_voice || DEFAULT_GEMINI_VOICE;
+    const voice = bot.gemini_voice || DEFAULT_GEMINI_VOICE;
     const setup = geminiSetup({ model: cfg.model, voice, language: s.language, instructions, tools: VOICE_TOOLS });
     let minted;
     try { minted = await mintGeminiToken(user.id, setup); } catch (e: any) {
@@ -626,21 +625,32 @@ setInterval(async () => {
 
 voiceApi.post('/preview', async (c) => {
   const user = c.get('user');
-  const p = await c.req.json<{ botId?: string; voice?: string; speed?: number; language?: string; text?: string; codec?: 'mp3' | 'pcm' }>().catch(() => ({} as any));
+  const p = await c.req.json<{ botId?: string; voice?: string; speed?: number; language?: string; text?: string; codec?: 'mp3' | 'pcm'; engine?: string }>().catch(() => ({} as any));
   const bot = await ownBot(user.id, p.botId);
   const s = bot ? settingsOf(bot) : { voice: 'luna', speed: 1, language: 'auto' };
   const voice = String(p.voice || s.voice).slice(0, 80);
   const language = p.language && langName(p.language) ? p.language : s.language;
   const text = String(p.text || `Hi, I'm ${bot?.name ?? 'your Bot'}. This is how I'll sound when we talk.`).slice(0, 400);
   const codec = p.codec === 'pcm' ? 'pcm' : 'mp3';
-  const r = await fetch(`${XAI}/tts`, {
+  const pcmReply = (pcm: Buffer) => c.body(new Uint8Array(pcm), 200, { 'Content-Type': `audio/pcm;rate=${SAMPLE_RATE}`, 'Cache-Control': 'no-store' });
+  // The Bot's Gemini voice (PCM only): asked for (the Call Crewbot bar), or the Bot talks through Gemini; else a fallback below.
+  const geminiVoice = bot?.gemini_voice || DEFAULT_GEMINI_VOICE;
+  const wantsGemini = codec === 'pcm' && (p.engine === 'gemini' || bot?.voice_engine === 'gemini');
+  if (wantsGemini) {
+    const pcm = await geminiSpeak(user.id, text, geminiVoice);
+    if (pcm) return pcmReply(pcm);
+  }
+  const r = !env.xaiKey ? null : await fetch(`${XAI}/tts`, {
     method: 'POST',
     headers: { ...xaiHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, voice_id: voice, language, speed: clampSpeed(p.speed ?? s.speed), output_format: { codec, sample_rate: SAMPLE_RATE } }),
     signal: AbortSignal.timeout(30_000),
   }).catch(() => null);
   if (!r?.ok) {
-    console.warn('[voice] tts failed', r?.status, (await r?.text().catch(() => ''))?.slice(0, 200));
+    if (r) console.warn('[voice] tts failed', r.status, (await r.text().catch(() => ''))?.slice(0, 200));
+    // xAI is unavailable (no key, a rejected key, an outage): speak with Gemini instead when it wasn't tried yet.
+    const pcm = codec === 'pcm' && !wantsGemini ? await geminiSpeak(user.id, text, geminiVoice) : null;
+    if (pcm) return pcmReply(pcm);
     return c.json({ error: 'Preview unavailable' }, 502);
   }
   return c.body(Buffer.from(await r.arrayBuffer()), 200, {

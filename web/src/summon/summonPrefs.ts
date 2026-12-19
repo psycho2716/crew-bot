@@ -13,8 +13,6 @@ export interface SummonPrefs {
   botId: string;
   /** Talking: a Gemini Live call (default), or record, transcribe and send as a typed message. */
   talk: SummonTalk;
-  /** Gemini Live voice for these calls: '' means the Bot's own Gemini voice. */
-  voice: string;
   /** The Bot says hello when the call starts. */
   greet: boolean;
   /** Seconds of quiet before the call hangs up. */
@@ -23,7 +21,7 @@ export interface SummonPrefs {
 
 export const HANG_UP_CHOICES = [30, 60, 120, 300] as const;
 
-export const DEFAULT_SUMMON_PREFS: SummonPrefs = { botId: '', talk: 'gemini', voice: '', greet: false, hangUpSec: 60 };
+export const DEFAULT_SUMMON_PREFS: SummonPrefs = { botId: '', talk: 'gemini', greet: false, hangUpSec: 60 };
 
 const KEY = 'summon';
 
@@ -36,7 +34,6 @@ export function readSummonPrefs(): SummonPrefs {
   return {
     botId: str(raw.botId, 80),
     talk: raw.talk === 'record' ? 'record' : d.talk,
-    voice: str(raw.voice, 40),
     greet: typeof raw.greet === 'boolean' ? raw.greet : d.greet,
     hangUpSec: HANG_UP_CHOICES.includes(raw.hangUpSec as (typeof HANG_UP_CHOICES)[number]) ? (raw.hangUpSec as number) : d.hangUpSec,
   };
