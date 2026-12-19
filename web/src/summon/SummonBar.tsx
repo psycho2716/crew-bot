@@ -7,13 +7,19 @@ import { Icon } from '../components/Icon';
 import { BotAvatarFor } from '../avatar/BotAvatar';
 import { voiceApi } from '../voice/api';
 import { createAudioContext, micErrorMessage, openMic, PcmPlayer } from '../voice/audio';
-import { summonBridge, type SummonEvent } from './bridge';
+import { endCall, setCallMuted, startCall, useVoice } from '../voice/call';
+import { useStore } from '../store';
+import { summonBridge, type BuddyMood, type SummonEvent } from './bridge';
 import { plainForSpeech } from './speech';
 
 /**
  * The bar the desktop app floats over any app (apps/desktop/src/summon.ts): ask the primary Bot by typing or by
  * holding Ctrl+Alt to talk, see its answer, approve what it asks, and hear the answer read aloud.
  * Messages sent here carry the app and window the user was in, so the Bot knows what "this" means.
+ *
+ * Talking is a push-to-talk Gemini Live call: holding Ctrl+Alt unmutes the call (started on first use), letting go
+ * mutes it and Gemini answers aloud. Work it hands off runs as a summoned turn of the primary Bot. Without Gemini Live
+ * set up, talking records the words, transcribes them and sends them as a typed message instead.
  */
 
 type Phase = 'idle' | 'listening' | 'transcribing' | 'sending' | 'working';
@@ -23,6 +29,8 @@ const MUTE_KEY = 'crewbot.summon.muted';
 /** After an answer from talking has been read out, the bar hides itself this long later (if the pointer isn't on it). */
 const AUTO_HIDE_MS = 9000;
 const MAX_RECORD_MS = 90_000;
+/** A summoned call hangs up after this long with nothing said, heard or running. */
+const CALL_IDLE_MS = 60_000;
 
 function pickMime(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined;
@@ -52,6 +60,16 @@ export function SummonBar() {
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const botRef = useRef<Bot | null>(null);
   botRef.current = bot;
+  const call = useVoice();
+  /** Whether talking goes through Gemini Live: unknown until the first call, 'no' after a call couldn't start. */
+  const liveOk = useRef<'unknown' | 'yes' | 'no'>('unknown');
+  /** The newest row when the call started: approvals after it belong to this call. */
+  const [callFromSeq, setCallFromSeq] = useState(0);
+  const inCall = !!bot && call.botId === bot.id && (call.status === 'connecting' || call.status === 'live');
+  const overRef = useRef(over);
+  overRef.current = over;
+  const rowsRef = useRef<Row[]>([]);
+  rowsRef.current = rows;
 
   // ---------- sign-in, the primary Bot, and its live updates ----------
 
@@ -65,11 +83,14 @@ export function SummonBar() {
       const primary = r.bots.find((b) => b.isPrimary) ?? null;
       setBot(primary);
       if (primary) setLive(r.live.find((l) => l.botId === primary.id) ?? null);
+      // The voice call follows the Bot's work through the shared store.
+      if (primary) { const l = r.live.find((x) => x.botId === primary.id); if (l) useStore.setState((st) => ({ live: { ...st.live, [primary.id]: l } })); }
     }).catch(() => setError('Couldn’t reach Crewbot.'));
     const es = new EventSource('/api/events', { withCredentials: true });
     es.onmessage = (m) => {
       let ev: ServerEvent;
       try { ev = JSON.parse(m.data) as ServerEvent; } catch { return; }
+      if (ev.type === 'rows' || ev.type === 'live' || ev.type === 'cleared') useStore.getState().handleEvent(ev);
       const id = botRef.current?.id;
       if (!id) return;
       if (ev.type === 'rows' && ev.botId === id) {
@@ -94,16 +115,35 @@ export function SummonBar() {
   const replyText = replies.map((r) => (r.body as MessageBody).text).join('\n\n');
   const lastReply = replies[replies.length - 1];
   const streaming = !!lastReply && !!(lastReply.body as MessageBody).streaming;
-  const approvals = after
+  const approvals = rows.filter((r) => (inCall ? r.seq > callFromSeq : sentSeq > 0 && r.seq > sentSeq))
     .map((r) => r.body)
     .filter((b): b is ApprovalCard => b.type === 'card' && b.card === 'approval' && b.status === 'pending');
   const running = !!live?.isRunning;
-  const busy = phase !== 'idle' || (sentSeq > 0 && running);
-  const status = phase === 'listening' ? 'Listening… let go of Ctrl+Alt to send'
+  // On a call, the answer is what Gemini says (its captions), including results of work it handed off.
+  const heard = inCall ? [...call.captions].reverse().find((c) => c.role === 'user')?.text ?? '' : '';
+  const said = inCall ? [...call.captions].reverse().find((c) => c.role === 'assistant')?.text ?? '' : '';
+  const shownReply = inCall ? said : replyText;
+  const callBusy = inCall && (call.status === 'connecting' || !call.muted || call.thinking || call.speaking || call.working.length > 0);
+  const busy = phase !== 'idle' || (sentSeq > 0 && running) || callBusy;
+  const status = inCall ? (
+    call.status === 'connecting' ? 'Connecting to Gemini Live…'
+    : !call.muted ? 'Listening… let go of Ctrl+Alt to send'
+    : call.working.length && running && live ? activityPhrase(live, rows, 0)
+    : call.thinking ? 'Thinking…'
+    : ''
+  ) : phase === 'listening' ? 'Listening… let go of Ctrl+Alt to send'
     : phase === 'transcribing' ? 'Getting your words…'
     : phase === 'sending' ? 'Sending…'
     : sentSeq > 0 && running && live ? activityPhrase(live, rows, 0)
     : '';
+
+  // The mascot by the pointer (desktop app) shows what Crewbot is doing.
+  const buddyMood: BuddyMood = phase === 'listening' || (inCall && !call.muted) ? 'listening'
+    : speaking || (inCall && call.speaking) ? 'speaking'
+    : phase === 'working' || (sentSeq > 0 && running) || (inCall && call.working.length > 0) ? 'working'
+    : phase === 'transcribing' || phase === 'sending' || (inCall && (call.thinking || call.status === 'connecting')) ? 'thinking'
+    : 'idle';
+  useEffect(() => { summonBridge?.buddy?.(buddyMood); }, [buddyMood]);
 
   // The request is answered once the Bot stops working.
   useEffect(() => {
@@ -151,16 +191,17 @@ export function SummonBar() {
   }, [stopSpeech]);
 
   useEffect(() => {
-    if (!lastReply || streaming || running || !bot || muted) return;
+    if (!lastReply || streaming || running || !bot || muted || inCall) return;
     if (lastReply.seq <= spokenSeq.current) return;
     spokenSeq.current = lastReply.seq;
     void speak(replyText, bot.id);
-  }, [lastReply, streaming, running, bot, muted, replyText, speak]);
+  }, [lastReply, streaming, running, bot, muted, replyText, speak, inCall]);
 
   // ---------- showing and hiding ----------
 
   const hide = useCallback(() => {
     stopSpeech();
+    setCallMuted(true);
     clearTimeout(hideTimer.current);
     summonBridge?.hide();
   }, [stopSpeech]);
@@ -168,10 +209,26 @@ export function SummonBar() {
   // After a spoken request is answered and read out, tidy the bar away unless the user is looking at it.
   useEffect(() => {
     clearTimeout(hideTimer.current);
-    if (mode !== 'talk' || busy || speaking || approvals.length || !replyText || error) return;
+    if (mode !== 'talk' || busy || speaking || approvals.length || !shownReply || error) return;
     hideTimer.current = setTimeout(() => { if (!hovering.current) hide(); }, AUTO_HIDE_MS);
     return () => clearTimeout(hideTimer.current);
-  }, [mode, busy, speaking, approvals.length, replyText, error, hide]);
+  }, [mode, busy, speaking, approvals.length, shownReply, error, hide]);
+
+  // A summoned call stays open for quick follow-ups, then hangs up once nothing has happened for a minute.
+  useEffect(() => {
+    if (!inCall || callBusy) return;
+    const t = setTimeout(() => endCall(), CALL_IDLE_MS);
+    return () => clearTimeout(t);
+  }, [inCall, callBusy]);
+
+  // A call that never got going (Gemini Live not set up, no key, no network): say why, and record instead next time.
+  useEffect(() => {
+    if (call.status === 'live' && call.botId === bot?.id) liveOk.current = 'yes';
+    if (call.status === 'error' && liveOk.current === 'unknown') {
+      liveOk.current = 'no';
+      setError(`${call.error ?? 'Gemini Live couldn’t start.'} Hold Ctrl+Alt again to talk by recording instead.`);
+    }
+  }, [call.status, call.botId, call.error, bot?.id]);
 
   // The desktop window follows the page's height.
   useLayoutEffect(() => {
@@ -189,6 +246,7 @@ export function SummonBar() {
     const b = botRef.current;
     if (!t || !b) return;
     stopSpeech();
+    endCall(); // a typed question gets a written answer
     setError('');
     setPhase('sending');
     try {
@@ -203,6 +261,20 @@ export function SummonBar() {
   }, [over, stopSpeech]);
 
   // ---------- talking ----------
+
+  /** Start talking: unmute the Gemini Live call, starting it if needed. False = use recording instead. */
+  const talkLive = useCallback((): boolean => {
+    const b = botRef.current;
+    if (!b || liveOk.current === 'no') return false;
+    stopSpeech();
+    setError('');
+    const v = useVoice.getState();
+    if (v.botId === b.id && (v.status === 'connecting' || v.status === 'live')) { setCallMuted(false); return true; }
+    setCallFromSeq(rowsRef.current[rowsRef.current.length - 1]?.seq ?? 0);
+    setSentSeq(0); // answers now come from the call, not from the last typed message
+    startCall(b.id, { engine: 'gemini', summoned: overRef.current, greet: false });
+    return true;
+  }, [stopSpeech]);
 
   const stopRecording = useCallback((cancel: boolean) => {
     const r = rec.current;
@@ -247,8 +319,8 @@ export function SummonBar() {
   }, [send, stopRecording, stopSpeech]);
 
   // Events from the desktop app: opened (to type or to talk), and the talk keys let go.
-  const latest = useRef({ replyText, approvals: approvals.length });
-  latest.current = { replyText, approvals: approvals.length };
+  const latest = useRef({ replyText: shownReply, approvals: approvals.length });
+  latest.current = { replyText: shownReply, approvals: approvals.length };
   useEffect(() => {
     if (!summonBridge) return;
     return summonBridge.onEvent((ev: SummonEvent) => {
@@ -256,9 +328,11 @@ export function SummonBar() {
         clearTimeout(hideTimer.current);
         setOver({ ...(ev.app ? { app: ev.app } : {}), ...(ev.title ? { title: ev.title } : {}) });
         setMode(ev.mode);
-        if (ev.mode === 'talk') void startRecording();
+        if (ev.mode === 'talk') { if (!talkLive()) void startRecording(); }
         else setTimeout(() => inputRef.current?.focus(), 30);
       } else if (ev.type === 'talk') {
+        // Letting go (or pressing another key) mutes the call; Gemini answers what it heard.
+        setCallMuted(true);
         if (ev.state === 'up') stopRecording(false);
         else {
           stopRecording(true);
@@ -266,13 +340,14 @@ export function SummonBar() {
         }
       }
     });
-  }, [startRecording, stopRecording, hide]);
+  }, [startRecording, stopRecording, hide, talkLive]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       if (rec.current) stopRecording(true);
+      endCall();
       hide();
     };
     window.addEventListener('keydown', k);
@@ -306,10 +381,11 @@ export function SummonBar() {
   const placeholder = bot ? `Ask ${bot.name}${over.app ? ` about ${over.app}` : ''}…` : 'Loading…';
   return (
     <div className="summon" ref={rootRef} onMouseEnter={() => { hovering.current = true; }} onMouseLeave={() => { hovering.current = false; }}>
-      {(replyText || approvals.length > 0 || error || status) && (
+      {(shownReply || heard || approvals.length > 0 || error || status) && (
         <div className="summon__panel">
           {status && <div className="summon__status" role="status" aria-live="polite"><span className="summon__dot" />{status}</div>}
-          {replyText && <div className="summon__reply"><Markdown text={replyText} /></div>}
+          {inCall && heard && <div className="summon__heard">{heard}</div>}
+          {shownReply && <div className="summon__reply"><Markdown text={shownReply} /></div>}
           {approvals.map((a) => (
             <div key={a.approvalId} className="summon__approval">
               <span className="summon__approval-title">{a.title}</span>
@@ -332,9 +408,13 @@ export function SummonBar() {
           aria-label="Ask your Bot"
           maxLength={4000}
         />
-        <button type="button" className={`summon__icon${phase === 'listening' ? ' is-on' : ''}`}
-          onClick={() => (rec.current ? stopRecording(false) : void startRecording())}
-          aria-label={phase === 'listening' ? 'Stop and send' : 'Talk'} title="Talk (or hold Ctrl+Alt anywhere)" disabled={!bot}>
+        <button type="button" className={`summon__icon${phase === 'listening' || (inCall && !call.muted) ? ' is-on' : ''}`}
+          onClick={() => {
+            if (inCall && !call.muted) { setCallMuted(true); return; }
+            if (rec.current) { stopRecording(false); return; }
+            if (!talkLive()) void startRecording();
+          }}
+          aria-label={phase === 'listening' || (inCall && !call.muted) ? 'Stop and send' : 'Talk'} title="Talk (or hold Ctrl+Alt anywhere)" disabled={!bot}>
           <Icon name="mic" size={16} />
         </button>
         <button type="button" className="summon__icon" onClick={toggleMute} aria-pressed={!muted}

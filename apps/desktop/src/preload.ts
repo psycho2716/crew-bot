@@ -28,5 +28,7 @@ if (isSetup) {
     hide: () => ipcRenderer.send('summon:hide'),
     setHeight: (h: number) => ipcRenderer.send('summon:height', h),
     status: () => ipcRenderer.invoke('summon:status'),
+    /** What Crewbot is doing, for the mascot by the pointer: idle, listening, thinking, speaking or working. */
+    buddy: (mood: string) => ipcRenderer.send('summon:buddy', mood),
   });
 }

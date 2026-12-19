@@ -1,4 +1,5 @@
 import { db, now } from '../db.js';
+import { DATED, FAST_WORDS, NOT_CHAT, POWER_WORDS, SPECIALIST, sizeOf } from './tiers.js';
 import { buildExtraProvider, listExtraProviderRows, modelRef, providerFor, resolveExtraProvider, splitModelRef, type ResolvedProvider } from './store.js';
 
 /**
@@ -180,22 +181,7 @@ export function freeReason(baseURL: string, id: string, raw?: any): string | nul
   return FREE_TIER_HOSTS[host] ?? null;
 }
 
-/** Models that aren't chat models: embeddings, speech, safety classifiers, detectors, code completion. */
-const NOT_CHAT = /embed|rerank|retriev|whisper|tts|speech|audio|asr|guard|safety|shield|detector|detect|gliner|pii|starcoder|codegen|santacoder|clip|vision-encoder|ocr|parse|reward|image|video|diffusion|flux|sdxl|kosmos|deplot|paligemma|nemoretriever|bge|e5-|nv-embed|moderation|translate|riva|cosmos|calibration|ising|decider|classif|topic-control|nemoguard/i;
-const FAST_WORDS = /(^|[-_/.])(flash|mini|haiku|nano|lite|small|instant|fast|turbo|air|tiny|lightning|bolt|swift|speed|8b|7b|9b|12b|14b)([-_.]|$)/i;
-const POWER_WORDS = /(^|[-_/.])(pro|large|opus|ultra|max|reasoning|thinking|r1|super|plus|sonnet|405b|235b|671b|480b|253b|120b|70b|72b)([-_.]|$)/i;
-
-/** Parameter count in billions from a name like "llama-3.3-70b" or "mistral-large-4-1t-a52b". */
-function sizeOf(id: string): number | null {
-  const m = id.toLowerCase().match(/(?:^|[-_/])(\d+(?:\.\d+)?)([bt])(?=$|[-_.])/);
-  if (!m) return null;
-  return Number(m[1]) * (m[2] === 't' ? 1000 : 1);
-}
 const vendor = (id: string) => (id.includes('/') ? id.split('/')[0] : '');
-/** Old or narrow model families that a newer general model of the same size beats; never the Powerful pick. */
-const DATED = /(^|[-_/.])(llama-?2|codellama|code-?llama|mixtral-8x7b|mistral-7b-instruct-v0\.[12]|gemma-?2b|gemma-7b|falcon|mpt|yi-|dbrx|starling|solar|nous-hermes-2|zephyr|vicuna|phi-2|chatglm|baichuan|arctic|jamba-1\.5-mini)/i;
-/** Specialist models (code, math, medical, roleplay, OCR) are poor general assistants. */
-const SPECIALIST = /(^|[-_/.])(coder|code|math|med|bio|chem|law|legal|rp|roleplay|ocr|vl|vision|omni|audio|nemotron-mini|guard)([-_.\d]|$)/i;
 
 /** Best guesses for the Fast and Powerful tiers on this provider. Either may be '' (use the default). */
 export function guessTiers(models: string[], defaultModel: string): { fast: string; powerful: string } {

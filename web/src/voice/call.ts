@@ -44,18 +44,26 @@ const setV = (p: Partial<VoiceState>) => useVoice.setState(p);
 
 let current: VoiceCall | null = null;
 
+/**
+ * How a call starts. The desktop shortcut uses Gemini Live, passes the window it was used over, skips the greeting
+ * and talks push-to-talk (the mic is muted between holds).
+ */
+export interface CallOptions { engine?: 'gemini'; summoned?: { app?: string; title?: string }; greet?: boolean }
+
 /** Start a call with a bot. Must be called from a user gesture (click) so audio can start. */
-export function startCall(botId: string) {
+export function startCall(botId: string, opts: CallOptions = {}) {
   if (current && !current.ended) {
     if (current.botId === botId) return;
     current.end();
   }
-  current = new VoiceCall(botId);
+  current = new VoiceCall(botId, opts);
   void current.start();
 }
 
 export function endCall() { current?.end(); }
 export function toggleMute() { current?.setMuted(!useVoice.getState().muted); }
+/** Mute or unmute the mic of the running call (push to talk). */
+export function setCallMuted(m: boolean) { current?.setMuted(m); }
 export function callLevels(): { out: number; mic: number } {
   return current && !current.ended ? { out: current.outLevel(), mic: current.micLevel() } : { out: 0, mic: 0 };
 }
@@ -91,7 +99,11 @@ class VoiceCall {
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private onUnload = () => { if (this.sess && !this.ended) voiceApi.endBeacon(this.botId, this.sess.callId, this.transcript()); };
 
-  constructor(readonly botId: string) {
+  /** Mic audio from before the session was ready (Gemini only), sent once it is: words said while it connects aren't lost. */
+  private early: Int16Array[] = [];
+  private earlySamples = 0;
+
+  constructor(readonly botId: string, private readonly opts: CallOptions = {}) {
     // Created synchronously inside the click so autoplay policy lets it run.
     this.ctx = createAudioContext();
     this.player = new PcmPlayer(this.ctx);
@@ -113,15 +125,23 @@ class VoiceCall {
       return;
     }
     if (this.ended) { stream.getTracks().forEach((t) => t.stop()); return; }
+    // A Gemini call records from the start, so words said while the session is set up are sent once it's ready.
+    if (this.opts.engine === 'gemini') {
+      this.mic = new MicCapture(this.ctx, stream, (pcm) => { this.sampler?.push(pcm); this.sendAudio(pcm); }, GEMINI_MIC_RATE);
+      await this.mic.start().catch(() => { this.mic = null; });
+    }
     try {
-      this.sess = await voiceApi.session(this.botId);
+      this.sess = await voiceApi.session(this.botId, { ...(this.opts.engine ? { engine: this.opts.engine } : {}), ...(this.opts.summoned ? { summoned: this.opts.summoned } : {}) });
       if (this.ended) { stream.getTracks().forEach((t) => t.stop()); void voiceApi.end(this.botId, this.sess.callId, [], 'Cancelled'); return; }
       // Each engine wants its own mic rate (xAI 24 kHz, Gemini 16 kHz).
       const sess = this.sess;
       const micRate = sess.inputSampleRate || RATE;
       this.sampler = new SpeakerSampler(micRate, (pcm, rate) => voiceApi.speaker(this.botId, sess.callId, rate, pcm), () => useVoice.getState().speaking || useVoice.getState().muted);
-      this.mic = new MicCapture(this.ctx, stream, (pcm) => { this.sampler?.push(pcm); this.sendAudio(pcm); }, sess.inputSampleRate || undefined);
-      await this.mic.start();
+      if (this.mic && micRate !== GEMINI_MIC_RATE) { this.end('Couldn’t start the call'); return; } // Gemini always takes 16 kHz
+      if (!this.mic) {
+        this.mic = new MicCapture(this.ctx, stream, (pcm) => { this.sampler?.push(pcm); this.sendAudio(pcm); }, sess.inputSampleRate || undefined);
+        await this.mic.start();
+      }
       setV({ callId: this.sess.callId, engine: this.sess.engine, notice: this.sess.notice ?? null });
       if (this.sess.engine === 'browser') this.connectBrowser(this.sess);
       else if (this.sess.engine === 'gemini') this.connectGemini(this.sess);
@@ -155,7 +175,13 @@ class VoiceCall {
 
   private sendAudio(pcm: Int16Array) {
     if (this.browser) return; // the browser's recognizer has its own mic stream; ours only drives the level meter
-    if (!this.ready || this.ended || useVoice.getState().muted) return;
+    if (this.ended || useVoice.getState().muted) return;
+    if (!this.ready) {
+      // Keep up to EARLY_MAX_S of speech said while Gemini connects.
+      const early = this.gemini || (!this.sess && this.opts.engine === 'gemini');
+      if (early && this.earlySamples < EARLY_MAX_S * (this.sess?.inputSampleRate || GEMINI_MIC_RATE)) { this.early.push(pcm); this.earlySamples += pcm.length; }
+      return;
+    }
     if (this.gemini) this.send({ realtimeInput: { audio: { data: pcmToBase64(pcm), mimeType: `audio/pcm;rate=${this.sess!.inputSampleRate}` } } });
     else this.send({ type: 'input_audio_buffer.append', audio: pcmToBase64(pcm) });
   }
@@ -360,6 +386,12 @@ class VoiceCall {
       if (this.connectTimer) clearTimeout(this.connectTimer);
       setV({ status: 'live', startedAt: Date.now() });
       this.watchTranscript();
+      const rate = this.sess!.inputSampleRate;
+      for (const pcm of this.early) this.send({ realtimeInput: { audio: { data: pcmToBase64(pcm), mimeType: `audio/pcm;rate=${rate}` } } });
+      this.early = []; this.earlySamples = 0;
+      // Push to talk: the user already let go before the call was ready, so close their turn now.
+      if (useVoice.getState().muted) this.send({ realtimeInput: { audioStreamEnd: true } });
+      if (this.opts.greet === false) return;
       this.responseActive = true;
       this.geminiSay('(The call just connected. Greet me briefly.)');
       return;
@@ -753,6 +785,11 @@ function pickVoice(lang: string): SpeechSynthesisVoice | null {
   const score = (v: SpeechSynthesisVoice) => (/natural|neural|online/i.test(v.name) ? 4 : 0) + (/google/i.test(v.name) ? 2 : 0) + (v.default ? 1 : 0);
   return same.sort((a, b) => score(b) - score(a))[0] ?? null;
 }
+
+/** Seconds of speech kept while a Gemini call connects. */
+const EARLY_MAX_S = 15;
+/** The mic rate Gemini Live takes. */
+const GEMINI_MIC_RATE = 16000;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 

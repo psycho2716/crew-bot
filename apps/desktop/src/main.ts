@@ -5,6 +5,7 @@ import { runPcAction } from './pc';
 import { input } from './pc-input';
 import { overlay } from './pc-overlay';
 import { uia } from './pc-uia';
+import { buddy } from './buddy';
 import { summon } from './summon';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,7 +26,7 @@ const ICON = path.join(STATIC, 'icon.png');
 
 // ---------- settings ----------
 
-interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; pcControl?: boolean; summon?: boolean; bounds?: Rectangle }
+interface Config { serverUrl?: string; closeToTray?: boolean; hostComputers?: boolean; pcControl?: boolean; summon?: boolean; buddy?: boolean; bounds?: Rectangle }
 const configFile = () => path.join(app.getPath('userData'), 'config.json');
 let config: Config = {};
 function loadConfig() {
@@ -49,6 +50,8 @@ const hostComputers = () => config.hostComputers !== false;
 const pcControl = () => config.pcControl === true;
 /** "Call Crewbot from anywhere": on unless turned off. */
 const summonOn = () => config.summon !== false;
+/** The Crewbot mascot by the pointer while Crewbot listens or works (buddy.ts). On unless turned off in the tray. */
+const buddyOn = () => config.buddy !== false;
 let summonProblem: string | null = null;
 /** The connection to the server is needed for either job. */
 const hostWanted = () => hostComputers() || pcControl();
@@ -202,6 +205,7 @@ function buildTray() {
     { label: 'Let Bots use this PC', type: 'checkbox', checked: pcControl(), click: (i) => { config.pcControl = i.checked; saveConfig(); applyHostSettings(); buildTray(); } },
     { label: 'Call Crewbot from anywhere (hold Ctrl+Alt to talk, Ctrl+Shift+Space to type)', type: 'checkbox', checked: summonOn(), click: (i) => { config.summon = i.checked; saveConfig(); summonProblem = summon.setEnabled(i.checked); buildTray(); } },
     ...(summonOn() && summonProblem ? [{ label: summonProblem, enabled: false }] : []),
+    { label: 'Show Crewbot by the pointer while it listens or works', type: 'checkbox', checked: buddyOn(), click: (i) => { config.buddy = i.checked; saveConfig(); buddy.setEnabled(i.checked); } },
     { type: 'separator' },
     { label: 'Start with Windows', type: 'checkbox', checked: login.openAtLogin, click: (i) => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); } },
     { label: 'Keep running when the window is closed', type: 'checkbox', checked: closeToTray(), click: (i) => { config.closeToTray = i.checked; saveConfig(); } },
@@ -291,6 +295,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow(process.argv.includes('--hidden'));
     summon.init({ serverUrl, isServerPage, openExternal, preload: path.join(__dirname, 'preload.js'), icon: ICON, onProblem: (why) => { summonProblem = why; buildTray(); } });
     summonProblem = summon.setEnabled(summonOn());
+    buddy.setEnabled(buddyOn());
     buildTray();
     host.setEnabled(hostWanted());
     // Signing in or out in the window changes the session cookie: reconnect the Computer Host.
@@ -304,6 +309,6 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => checkForUpdates(false), 10_000);
   });
   app.on('before-quit', () => { quitting = true; });
-  app.on('will-quit', () => { summon.shutdown(); input.shutdown(); uia.shutdown(); overlay.destroy(); });
+  app.on('will-quit', () => { buddy.shutdown(); summon.shutdown(); input.shutdown(); uia.shutdown(); overlay.destroy(); });
   app.on('window-all-closed', () => { if (!closeToTray()) app.quit(); });
 }

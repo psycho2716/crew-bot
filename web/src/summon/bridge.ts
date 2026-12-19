@@ -11,7 +11,11 @@ export interface SummonBridge {
   onEvent(cb: (ev: SummonEvent) => void): () => void;
   hide(): void;
   setHeight(px: number): void;
+  /** What Crewbot is doing, for the mascot by the pointer. Missing in desktop apps before 0.3.1. */
+  buddy?(mood: BuddyMood): void;
 }
+
+export type BuddyMood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'working';
 
 export const summonBridge: SummonBridge | null = (globalThis as { crewbotSummon?: SummonBridge }).crewbotSummon ?? null;
 

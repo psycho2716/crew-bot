@@ -12,7 +12,7 @@ import { allLive, clearConversation, emitBot, getBot, getBotRow, getRow, listBot
 import { deleteMessage, isEmoji, toggleUserReaction } from './reactions.js';
 import { deliverUserMessage, answerQuestionCard, saveSecretCard } from './messages.js';
 import { helperOf } from './agent/subagents.js';
-import { enqueue, interrupt, resolveApproval, type SummonContext } from './agent/loop.js';
+import { enqueue, interrupt, resolveApproval, summonContext } from './agent/loop.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
 import { orgo } from './orgo.js';
 import { claimAttachments, deleteBotAttachments } from './attachments.js';
@@ -313,14 +313,6 @@ api.delete('/bots/:id/messages/:seq', async (c) => {
   if (!row) return c.json({ error: 'That message can’t be deleted' }, 404);
   return c.json({ row });
 });
-
-/** The window a desktop-shortcut message was sent over: short plain strings only (they reach the model). */
-function summonContext(raw: unknown): SummonContext | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const clean = (v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f"\[\]«»]/g, ' ').trim().slice(0, 120) : '');
-  const app = clean((raw as any).app), title = clean((raw as any).title);
-  return { ...(app ? { app } : {}), ...(title ? { title } : {}) };
-}
 
 api.post('/bots/:id/messages', async (c) => {
   const b = await ownBot(c.get('user').id, c.req.param('id'));

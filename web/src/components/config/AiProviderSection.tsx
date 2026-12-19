@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { configApi, type AutoModels, type ProviderDraft, type ProviderPreset, type ProviderState } from '../../lib/configApi';
 import { ConfirmButton, Field, Segmented, Switch } from './ui';
-import { ModelCombo } from './ModelCombo';
+import { ModelCombo, type ComboGroups } from './ModelCombo';
+import { fitsTier, isChatModel, type ModelClass } from '@shared/providers/tiers';
+import { modelName } from '../../lib/modelGroups';
 import { ProviderList } from './ExtraProvidersSection';
 import { SpendLimitsSection } from './SpendLimitsSection';
-import { loadModelCatalog, reloadModelCatalog, subscribeModelCatalog } from '../../lib/modelCatalog';
+import { loadModelCatalog, reloadModelCatalog, subscribeModelCatalog, type ModelCatalog } from '../../lib/modelCatalog';
 
 type TestResult = { ok: boolean; text: string } | null;
 
@@ -243,6 +245,7 @@ export function AiProviderSection() {
 function AutoModelSection() {
   const [auto, setAuto] = useState<AutoModels | null>(null);
   const [models, setModels] = useState<string[]>([]);
+  const [groups, setGroups] = useState<ComboGroups | undefined>(undefined);
   const [fast, setFast] = useState('');
   const [standard, setStandard] = useState('');
   const [powerful, setPowerful] = useState('');
@@ -259,8 +262,9 @@ function AutoModelSection() {
   }).catch(() => setAuto(null));
   useEffect(() => {
     void load();
-    const off = subscribeModelCatalog((c) => setModels(c.models));
-    void loadModelCatalog().then((c) => setModels(c.models));
+    const take = (c: ModelCatalog) => { setModels(c.models); setGroups({ defaultName: c.provider, providers: c.providers ?? [] }); };
+    const off = subscribeModelCatalog(take);
+    void loadModelCatalog().then(take);
     return off;
   }, []);
   // Labels follow the list being edited, so a model turns green as soon as it is added.
@@ -270,6 +274,13 @@ function AutoModelSection() {
 
   // Every model from every provider; free ones are tagged, and Free models only decides what Auto uses.
   const tierOptions = [...new Set([...models, ...freeList])];
+  // Each tier lists the models that fit it by name and size (the same rules Auto uses to guess), plus the current choice.
+  // A tier with no such model lists every chat model; any model can still be typed.
+  const forTier = (cls: ModelClass, current: string) => {
+    const fit = tierOptions.filter((m) => m === current || fitsTier(m, cls));
+    return fit.some((m) => m !== current) ? fit : tierOptions.filter((m) => m === current || isChatModel(m));
+  };
+  const slugs = new Set((groups?.providers ?? []).map((p) => p.slug));
   const dirty = fast !== auto.chosen.fast || powerful !== auto.chosen.powerful || standard !== auto.chosen.standard || freeOnly !== auto.chosen.freeOnly || listEdited;
   const save = async () => {
     setBusy(true); setNote(null);
@@ -304,7 +315,8 @@ function AutoModelSection() {
       <div className="cfg-field__hint auto-intro">
         Set a Bot’s model to <b>Auto</b> (in the model menu next to the message box) and each request goes to the model that fits it:
         greetings and quick questions to <b>Fast</b>, everyday work to <b>Standard</b>, and research, code, files and multi-step computer work to <b>Powerful</b>.
-        If a model fails, Auto falls back to Standard. Models on your other providers are listed as <b>name::model</b>, so each tier can use a different provider.
+        If a model fails, Auto falls back to Standard. Each list shows the models that fit that tier, grouped by provider, so each tier can use a different provider.
+        You can still type any model.
       </div>
 
       <div className="auto-free">
@@ -328,14 +340,14 @@ function AutoModelSection() {
               <div className="auto-free__chips">
                 {freeList.map((m) => (
                   <span key={m} className="auto-free__chip" title={freeMap[m]}>
-                    {m}
-                    <button type="button" aria-label={`Remove ${m} from the free list`} onClick={() => remove(m)}>×</button>
+                    {modelName(m, slugs)}
+                    <button type="button" aria-label={`Remove ${modelName(m, slugs)} from the free list`} onClick={() => remove(m)}>×</button>
                   </span>
                 ))}
               </div>
             )}
             <div className="auto-free__add">
-              <ModelCombo id="auto-free-add" value={addFree} options={models.filter((m) => !freeList.includes(m))} free={freeMap} placeholder="Add a model you know is free" onChange={setAddFree} />
+              <ModelCombo id="auto-free-add" value={addFree} options={models.filter((m) => !freeList.includes(m))} free={freeMap} groups={groups} placeholder="Add a model you know is free" onChange={setAddFree} />
               <button type="button" className="cfg-btn" disabled={!addFree.trim()} onClick={add}>Add</button>
               {(auto.free.custom || listEdited) && <button type="button" className="link-btn" disabled={busy} onClick={resetList}>Reset to detected</button>}
             </div>
@@ -346,11 +358,11 @@ function AutoModelSection() {
       {auto.error && !listEdited && freeOnly === auto.chosen.freeOnly && <div className="cfg-error">{auto.error}</div>}
       <div className="auto-tiers">
         <Field label="Fast" htmlFor="auto-fast" hint={hint('fast', fast)}>
-          <ModelCombo id="auto-fast" value={fast} options={tierOptions} free={freeMap} placeholder={auto.models.fast || auto.guessed.fast || auto.models.standard} onChange={(v) => { setFast(v); setNote(null); }} />
+          <ModelCombo id="auto-fast" value={fast} options={forTier('fast', fast)} free={freeMap} groups={groups} placeholder={auto.models.fast || auto.guessed.fast || auto.models.standard} onChange={(v) => { setFast(v); setNote(null); }} />
         </Field>
         {freeOnly ? (
           <Field label="Standard" htmlFor="auto-standard" hint={notFree(standard) ? 'Not on the free list, so Auto won’t use it.' : standard ? 'Your choice.' : auto.guessed.standard ? `Leave empty to use ${auto.guessed.standard}.` : 'Leave empty to pick a free model.'}>
-            <ModelCombo id="auto-standard" value={standard} options={tierOptions} free={freeMap} placeholder={auto.models.standard || auto.guessed.standard || ''} onChange={(v) => { setStandard(v); setNote(null); }} />
+            <ModelCombo id="auto-standard" value={standard} options={forTier('standard', standard)} free={freeMap} groups={groups} placeholder={auto.models.standard || auto.guessed.standard || ''} onChange={(v) => { setStandard(v); setNote(null); }} />
           </Field>
         ) : (
           <Field label="Standard" htmlFor="auto-standard" hint="The default provider’s model.">
@@ -358,7 +370,7 @@ function AutoModelSection() {
           </Field>
         )}
         <Field label="Powerful" htmlFor="auto-powerful" hint={hint('powerful', powerful)}>
-          <ModelCombo id="auto-powerful" value={powerful} options={tierOptions} free={freeMap} placeholder={auto.models.powerful || auto.guessed.powerful || auto.models.standard} onChange={(v) => { setPowerful(v); setNote(null); }} />
+          <ModelCombo id="auto-powerful" value={powerful} options={forTier('powerful', powerful)} free={freeMap} groups={groups} placeholder={auto.models.powerful || auto.guessed.powerful || auto.models.standard} onChange={(v) => { setPowerful(v); setNote(null); }} />
         </Field>
       </div>
       {note && <div className={note.ok ? 'cfg-ok' : 'cfg-error'}>{note.text}</div>}

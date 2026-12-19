@@ -6,7 +6,7 @@
   <title>Crewbot pointer</title>
   <style>
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
-    svg { position: fixed; inset: 0; width: 100%; height: 100%; }
+    svg, #buddy { position: fixed; inset: 0; width: 100%; height: 100%; }
     .mark { fill: none; stroke: #ff8a3d; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 6px rgba(255, 138, 61, .55)); }
     .draw { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw .55s ease-out forwards; }
     .pulse { fill: rgba(255, 138, 61, .35); stroke: none; transform-box: fill-box; transform-origin: center; animation: pulse 1.4s ease-out infinite; }
@@ -23,10 +23,13 @@
     @keyframes fade { to { opacity: 1; } }
   </style>
 </head>
-<!-- A click-through layer over the whole screen where a Bot points at things (apps/desktop/src/pc-overlay.ts). -->
+<!-- A click-through layer over the whole screen where a Bot points at things (apps/desktop/src/pc-overlay.ts),
+     and where the Crewbot mascot keeps the user company by the pointer (static/buddy.js). -->
 <body>
   <svg id="marks" xmlns="http://www.w3.org/2000/svg"></svg>
   <div id="notes"></div>
+  <canvas id="buddy"></canvas>
   <script src="overlay.js"></script>
+  <script src="buddy.js"></script>
 </body>
 </html>

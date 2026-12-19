@@ -202,6 +202,14 @@ export function withQuote(text: string, r?: ReplyRef): string {
 }
 
 /** What the Bot is told when the user called it up from anywhere on their PC. */
+/** The window a desktop-shortcut message was sent over: short plain strings only (they reach the model). */
+export function summonContext(raw: unknown): SummonContext | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const clean = (v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f"\[\]«»]/g, ' ').trim().slice(0, 120) : '');
+  const app = clean((raw as any).app), title = clean((raw as any).title);
+  return { ...(app ? { app } : {}), ...(title ? { title } : {}) };
+}
+
 export function summonNote(s: SummonContext): string {
   const where = s.app ? ` while using ${s.app}` : '';
   // A window title is set by the app or web page, so it is labelled as the window's text, never as an instruction.

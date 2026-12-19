@@ -108,3 +108,23 @@ test('making an extra provider the default swaps them and keeps every saved mode
   assert.equal(r.powerful, 'grok-4.7');
   assert.deepEqual(r.freeList, ['nvidia-nim::meta/llama-3.3-70b-instruct']);
 });
+
+test('models fall into the Auto tier their name and size fit (shared with the Settings lists)', async () => {
+  const { modelClass } = await import('../src/providers/tiers.js');
+  assert.equal(modelClass('openrouter::qwen/qwen3-8b'), 'fast');
+  assert.equal(modelClass('gemini-2.5-flash'), 'fast');
+  assert.equal(modelClass('openrouter::x-ai/grok-4-pro'), 'powerful');
+  assert.equal(modelClass('meta/llama-3.1-405b-instruct'), 'powerful');
+  assert.equal(modelClass('nvidia/nemotron-3.5-super-vl'), 'powerful');
+  assert.equal(modelClass('qwen/qwen3-235b-a22b'), 'powerful');
+  assert.equal(modelClass('mistral-medium-3'), 'standard');
+  assert.equal(modelClass('groq::whisper-large-v3'), null, 'speech models are in no tier');
+  assert.equal(modelClass('openrouter::qwen/qwen3-8b:free'), 'fast', 'OpenRouter tags');
+  assert.equal(modelClass('openrouter::deepseek/deepseek-r1:free'), 'powerful');
+  assert.equal(modelClass('qwen2.5:7b'), 'fast', 'Ollama sizes');
+  const { fitsTier } = await import('../src/providers/tiers.js');
+  assert.ok(fitsTier('openrouter::x-ai/grok-4.7', 'powerful'), 'a flagship with no size is listed under Powerful');
+  assert.ok(fitsTier('openrouter::x-ai/grok-4.7', 'standard'));
+  assert.ok(!fitsTier('openrouter::qwen/qwen3-8b', 'powerful'), 'an 8B model is not');
+  assert.ok(!fitsTier('meta/llama-3.1-405b-instruct', 'fast'));
+});

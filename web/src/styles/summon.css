@@ -13,6 +13,8 @@ html.is-summon, html.is-summon body, html.is-summon #root { background: transpar
 .summon__status + .summon__reply { margin-top: 8px; }
 .summon__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent, #ff8a3d); animation: summon-pulse 1.2s ease-in-out infinite; }
 .summon__reply { font-size: 14px; line-height: 21px; }
+.summon__heard { font-size: 12px; line-height: 17px; color: var(--color-text-muted, #8a8a8a); font-style: italic; }
+.summon__heard + .summon__reply { margin-top: 4px; }
 .summon__approval { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--color-border-tertiary); }
 .summon__approval-title { flex: 1; font-size: 13px; font-weight: 600; }
 .summon__btn { padding: 5px 12px; border-radius: var(--radius-full); font-size: 13px; font-weight: 600; background: var(--color-bg-tertiary); }

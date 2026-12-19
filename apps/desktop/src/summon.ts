@@ -1,4 +1,5 @@
 import { BrowserWindow, globalShortcut, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { buddy, isBuddyMood } from './buddy';
 import { uia } from './pc-uia';
 import { startKeyWatcher, type FrontWindow, type KeyWatcher, type TalkEvent } from './summon-keys';
 
@@ -82,7 +83,10 @@ function ensureBar(): BrowserWindow {
     deps!.openExternal(url);
   });
   bar.webContents.setWindowOpenHandler(({ url }) => { deps!.openExternal(url); return { action: 'deny' }; });
-  bar.on('closed', () => { bar = null; });
+  // The mascot by the pointer comes out while the bar is up (buddy.ts).
+  bar.on('show', () => buddy.barShown(true));
+  bar.on('hide', () => buddy.barShown(false));
+  bar.on('closed', () => { bar = null; buddy.barShown(false); });
   bar.loadURL(barUrl());
   return bar;
 }
@@ -131,6 +135,8 @@ function listen() {
     // Grow upwards: the bar's bottom edge stays put.
     bar!.setBounds({ x: b.x, y: b.y + b.height - height, width: WIDTH, height });
   });
+  // What Crewbot is doing, for the mascot's face: one of a few words, nothing else is accepted.
+  ipcMain.on('summon:buddy', (e, mood: unknown) => { if (fromBar(e) && isBuddyMood(mood)) buddy.setMood(mood); });
   ipcMain.handle('summon:status', (e) => (fromBar(e) ? { shortcut: shortcutOk ? TYPE_SHORTCUT : null, talk: 'Ctrl+Alt' } : null));
 }
 

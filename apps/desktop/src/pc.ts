@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   POWER_DELAY_S, PcError, checkPcPath, checkPcUrl, isOpenableFile, matchApps, safeFileName, shotSize, toFraction, type PcApp, type PcRequest,
 } from '../../../server/src/box/pc-core';
+import { buddy } from './buddy';
 import { takePhoto } from './pc-camera';
 import { input } from './pc-input';
 import { overlay, type OverlayMark } from './pc-overlay';
@@ -203,6 +204,7 @@ async function screenAction(req: PcRequest) {
   const f = frame();
   const at = (x?: number, y?: number) => toFraction(Number(x), Number(y), f);
   noticeScreenControl();
+  buddy.working();
   // Keys and the wheel go to the window in front. When that is Crewbot itself (the summon bar or the chat),
   // bring back the window the user was working in first, so nothing is typed into Crewbot.
   if (req.action === 'type' || req.action === 'key' || req.action === 'drag' || req.action === 'scroll') {
@@ -212,6 +214,7 @@ async function screenAction(req: PcRequest) {
   switch (req.action) {
     case 'click': {
       const p = at(req.x, req.y);
+      buddy.tapAt(p.fx, p.fy);
       await input.click(p.fx, p.fy, req.button ?? 'left', req.double ? 2 : 1);
       did = `${req.double ? 'Double-clicked' : req.button === 'right' ? 'Right-clicked' : req.button === 'middle' ? 'Middle-clicked' : 'Clicked'} at (${req.x}, ${req.y}).`;
       break;
@@ -279,7 +282,9 @@ async function readWindow() {
 async function clickBox(box: FracBox, name: string) {
   if (!box || box[2] <= 0 || box[3] <= 0) throw new PcError(`“${name}” has no place on the screen to click. Try read_window, or a screenshot and click.`);
   await uia.activate();
-  await input.click(Math.min(0.9999, box[0] + box[2] / 2), Math.min(0.9999, box[1] + box[3] / 2), 'left', 1);
+  const fx = Math.min(0.9999, box[0] + box[2] / 2), fy = Math.min(0.9999, box[1] + box[3] / 2);
+  buddy.tapAt(fx, fy);
+  await input.click(fx, fy, 'left', 1);
 }
 
 async function windowAction(req: PcRequest) {
@@ -322,6 +327,8 @@ async function show(req: PcRequest) {
   }
   if (!marks.length) throw new PcError(`Couldn’t find ${missing.map((t) => `“${t}”`).join(', ')} on the screen. Use read_window or a screenshot to see what's there.`);
   await overlay.show(marks, req.say, req.seconds ?? 15);
+  const [bx, by, bw, bh] = marks[0].box;
+  buddy.pointAt(bx + bw / 2, by + bh / 2, Math.min(8, req.seconds ?? 15));
   return { shown: marks.length, ...(missing.length ? { notFound: missing } : {}), seconds: req.seconds ?? 15 };
 }
 
